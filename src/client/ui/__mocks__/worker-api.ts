@@ -479,6 +479,7 @@ export function onP2pStatus(): () => void { return noop; }
 export function getDirectPeers(): string[] { return []; }
 export function getConnectedPeers(): string[] { return []; }
 export function usePeerList(): string[] { return []; }
+export function usePeerLastSeen(): Record<string, number> { return {}; }
 export function useConnectionStatus(): boolean { return true; }
 export function useWsStatus(): boolean { return true; }
 /** Under the mock there is no tab transport, so report the single-tab case. */

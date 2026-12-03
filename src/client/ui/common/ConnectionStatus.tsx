@@ -24,8 +24,8 @@ interface PeerLike {
  * "direct (P2P)"/"via relay" wording — because the two surfaces report the same
  * two facts and used to describe them differently. Note the transport vocabulary
  * splits by whether a row can be *offline*: live-peer lists (here, Debugging) name
- * the transport, while member/device rows use the tri-state P2P / Via relay /
- * Offline.
+ * the transport, while member/device rows (PeerRow) use the tri-state P2P / Via
+ * relay / offline — the last as when the device was last seen.
  */
 export function ConnectionStatus<P extends PeerLike>({
   className = '',

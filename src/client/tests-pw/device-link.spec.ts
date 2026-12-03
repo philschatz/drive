@@ -156,7 +156,9 @@ test('linking a new device via rendezvous converges both onto one user-group', a
       .toHaveText(/^(P2P|Via relay)$/, { timeout: 15_000 });
 
     // Disconnect deviceB entirely: the relay broadcasts a leave, deviceA's
-    // worker translates it into peer-disconnected, and the row flips to Offline.
+    // worker translates it into peer-disconnected, and the row says when the
+    // device was last heard from — moments ago — where it would say "Offline"
+    // of a device it had never seen (PeerRow.tsx).
     await deviceB.close();
     deviceB = undefined;
     await waitFor(
@@ -164,10 +166,23 @@ test('linking a new device via rendezvous converges both onto one user-group', a
       (peers) => !hasDevice(peers, idB.agentId),
       { label: 'deviceA drops the departed deviceB' },
     );
-    // Exact match is safe here: this targets the light-DOM <span>, not the
+    // An anchored match is safe here: this targets the light-DOM <span>, not the
     // md-list-item host whose shadow innerText carries a trailing newline.
+    const status = deviceA.page.getByTestId('device-transport').first();
+    await expect(status).toHaveText(/ ago$/, { timeout: 15_000 });
+    await expect(status).toHaveAttribute('title', /^Last seen .+ ago · /);
+
+    // The time is this device's own record, kept across a reload: the engine
+    // stores it when the device disappears and pushes it again at boot, so the
+    // row does not fall back to "Offline" for a device it has seen.
+    await deviceA.page.goto('/');
+    await deviceA.page.waitForFunction(() => !!(window as any).__drive, undefined, { timeout: 60_000 });
+    await deviceA.page.evaluate(() =>
+      Promise.all([(window as any).__drive.workerReady, (window as any).__drive.keyhiveReady]),
+    );
+    await deviceA.page.evaluate(() => { location.hash = '#/settings/devices'; });
     await expect(deviceA.page.getByTestId('device-transport').first())
-      .toHaveText('Offline', { timeout: 15_000 });
+      .toHaveText(/ ago$/, { timeout: 15_000 });
   } finally {
     await deviceA?.close();
     await deviceB?.close();

@@ -137,6 +137,13 @@ export interface CreateKeyhiveRepoOptions {
    * frequent sync = more traffic, so keep the 2000 default in production.
    */
   syncRequestInterval?: number;
+  /**
+   * Called with the sender of every message that opens on the secure channel —
+   * so the peerId is proved, not claimed. It is how the engine knows when a
+   * device was last there (peer-last-seen.ts). Runs per message: keep it to a
+   * map write.
+   */
+  onPeerHeard?: (peerId: string) => void;
 }
 
 export interface KeyhiveRepo {
@@ -362,6 +369,14 @@ export async function createKeyhiveRepo(opts: CreateKeyhiveRepoOptions): Promise
     privateKey: devicePrivateKey,
     timings: opts.channelTimings,
   });
+  if (opts.onPeerHeard) {
+    const onPeerHeard = opts.onPeerHeard;
+    // Whatever the message is for — keyhive, a document link, signaling — it
+    // opened under that peer's session, so the peer was there to send it.
+    secure.on('message', (message: any) => {
+      if (typeof message?.senderId === 'string') onPeerHeard(message.senderId);
+    });
+  }
 
   // The links are told about peers by the channel, as the bridge is, so they
   // start listening before the Repo connects it; they act once the Repo exists.

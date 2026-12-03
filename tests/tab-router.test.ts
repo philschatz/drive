@@ -359,6 +359,19 @@ describe('client lifecycle', () => {
     expect(transports).toEqual([{ type: 'p2p-status', peerId: 'early', transport: 'direct' }]);
   });
 
+  it('replays the newest last-seen map, so a tab that joins shows offline devices their times', () => {
+    const h = track(harness());
+    // The engine pushes the map at boot and when a device goes offline, never
+    // on request: a tab joining a warm leader would otherwise read "Offline"
+    // for every device until one of them next left.
+    h.w.emit({ type: 'peer-last-seen', seen: { ana: 100 } } as any);
+    h.w.emit({ type: 'peer-last-seen', seen: { ana: 100, ben: 200 } } as any);
+
+    join(h, 'late');
+    expect(h.b.ofKind('welcome')[0].replay.filter((m) => m.type === 'peer-last-seen'))
+      .toEqual([{ type: 'peer-last-seen', seen: { ana: 100, ben: 200 } }]);
+  });
+
   it('releases a departed tab\'s subscriptions', () => {
     const h = track(harness());
     const b = join(h, 'b');

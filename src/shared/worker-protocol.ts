@@ -173,6 +173,11 @@ export type WorkerToMain =
   | { type: 'kh-trace'; method: string }
   | { type: 'peer-connected'; peerCount: number; peers: string[] }
   | { type: 'peer-disconnected'; peerCount: number; peers: string[] }
+  // When this device last heard from each other device: device agentId → epoch
+  // ms (peer-last-seen.ts). The whole map, pushed at boot and whenever a device
+  // goes offline — just before the peer list that drops it. This device's own
+  // observation: stored locally, sent to no peer.
+  | { type: 'peer-last-seen'; seen: Record<string, number> }
   | { type: 'ws-status'; connected: boolean }
   // A peer's sync transport flipped between a direct WebRTC channel and the relay.
   | { type: 'p2p-status'; peerId: string; transport: 'direct' | 'relay' }

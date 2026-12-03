@@ -54,7 +54,7 @@ const BY_DOC_SUB = new Set(['update-presence', 'update-validation']);
  */
 const STICKY = new Set([
   'ready', 'kh-ready', 'kh-error', 'error', 'data-warning', 'reset-required',
-  'ws-status', 'peer-connected', 'peer-disconnected',
+  'ws-status', 'peer-connected', 'peer-disconnected', 'peer-last-seen',
   'doc-list-updated', 'unseen-changes-updated',
   'friend-names-updated', 'device-names-updated',
 ]);

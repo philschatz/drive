@@ -237,6 +237,13 @@ describe('DeviceList transport label', () => {
     expect(labels()).toEqual(['P2P', 'Via relay', 'Offline']);
   });
 
+  it('shows when an offline device was last seen, in place of "Offline"', () => {
+    setup([ME, device('seen-agent'), device('never-seen-agent')], {
+      'seen-agent': { online: false, lastSeen: Date.now() - 3 * 3_600_000 },
+    });
+    expect(labels()).toEqual(['3 hours ago', 'Offline']);
+  });
+
   it('shows nothing when connectivity is not supplied', () => {
     setup([ME, OTHER]);
     expect(labels()).toEqual([]);

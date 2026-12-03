@@ -193,6 +193,7 @@ export async function startEngine(opts: HeadlessOptions): Promise<HeadlessEngine
       case 'reset-required': return; // reported with the remedy, right after init()
       case 'peer-connected':
       case 'peer-disconnected': log.info(`peers: ${event.peerCount}`); return;
+      case 'peer-last-seen': return; // for a UI; the `peers:` line already says someone left
       case 'p2p-status': log.info(`p2p ${event.peerId} → ${event.transport}`); return;
       case 'doc-list-updated': log.info(`doc list: ${event.list.length} doc(s)`); return;
       case 'kh-rdv-event':

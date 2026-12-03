@@ -14,7 +14,7 @@ import { getDocMembers, getKnownFriends, getIdentity } from '../common/keyhive-a
 import { keyhiveReady } from '../common/automerge';
 import { fetchDocList } from '../worker-api';
 import { getFriendName, getAllFriendNames, removeFriendName, setFriendName } from '../friend-names';
-import { PeerDot } from '../common/PeerDot';
+import { PeerRow } from '../common/PeerRow';
 import { BarIconButton } from '../common/DocumentTitleBar';
 import { useDeviceStatuses, mostConnectedStatus } from '../common/use-devices';
 import { FriendOptionsSheet } from './FriendOptionsSheet';
@@ -190,7 +190,7 @@ export function Friends({ path }: { path?: string }) {
         {friends.map(friend => {
           const name = getFriendName(friend.agentId);
           // Devices are only known for friends on a shared doc; otherwise
-          // deviceIds is empty and the dot reads offline.
+          // deviceIds is empty and the row reads offline, with no last-seen time.
           const status = mostConnectedStatus(deviceStatuses, friend.deviceIds);
           const devices = `${friend.deviceIds.length} ${friend.deviceIds.length === 1 ? 'device' : 'devices'}`;
           const shared = friend.docs.length === 0
@@ -198,28 +198,19 @@ export function Friends({ path }: { path?: string }) {
             : `${friend.docs.length} ${friend.docs.length === 1 ? 'document' : 'documents'}`;
 
           return (
-            <md-list-item
+            <PeerRow
               key={friend.agentId}
-              type="button"
               data-testid="friend-row"
               onClick={() => setOptionsFor(friend)}
-            >
-              <span slot="start" className="inline-flex items-center justify-center w-6">
-                {/* friend.agentId is their user-group id — the same key the
-                    editor and the sharing panel colour by. */}
-                <PeerDot
-                  identityKey={friend.agentId}
-                  online={status.online}
-                  direct={status.transport === 'direct'}
-                  label={name || friend.agentId}
-                  sizeClass="w-2.5 h-2.5"
-                />
-              </span>
-              <div slot="headline" className={name ? '' : 'text-muted-foreground'} title={friend.agentId}>
-                {name || `${friend.agentId.slice(0, 8)}…`}
-              </div>
-              <div slot="supporting-text">{devices} · {shared}</div>
-            </md-list-item>
+              // friend.agentId is their user-group id — the same key the
+              // editor and the sharing panel colour by.
+              identityKey={friend.agentId}
+              name={name || undefined}
+              placeholder={`${friend.agentId.slice(0, 8)}…`}
+              status={status}
+              statusTestId="friend-status"
+              detail={`${devices} · ${shared}`}
+            />
           );
         })}
       </md-list>

@@ -9,7 +9,7 @@
  * keyhive's ensureUserGroup({create:true}) inside createKeyhiveDoc.
  */
 import { DriveEngine } from '../src/shared/drive-engine';
-import { KEYS, CACHE_PREFIX } from '../src/shared/storage-keys';
+import { KEYS, CACHE_PREFIX, PEER_LAST_SEEN_KEY } from '../src/shared/storage-keys';
 import { serializeBackup, parseBackup, type BackupPayload } from '../src/shared/backup';
 import { KEYHIVE_STORAGE_GENERATION } from '../src/shared/keyhive-format';
 
@@ -254,6 +254,18 @@ describe('exportBackup (tiers)', () => {
     expect(payload.storage).toHaveLength(2);
     expect(payload.storage!.find(c => c.key[0] === 'keyhive-db')!.data).toEqual(new Uint8Array([9]));
   });
+
+  it('full tier leaves out when this device last saw its peers', async () => {
+    // Last-seen times are this device's own observation: not synced, and not
+    // something a backup carries to wherever it is restored.
+    const { engine, kv } = makeEngine();
+    kv.set(KEYS.docIds, [{ id: DOC }]);
+    kv.set(PEER_LAST_SEEN_KEY, { [ID]: 1_700_000_000_000 });
+
+    const payload = await engine.exportBackup(['full']);
+    expect(payload.kv!.map(e => e.key)).toEqual([KEYS.docIds]);
+    expect(serializeBackup(payload)).not.toContain('peer-last-seen');
+  });
 });
 
 describe('importBackup (snapshot)', () => {
@@ -441,6 +453,7 @@ describe('full restore (wipe & rewrite)', () => {
     source.storage.store.set(['keyhive-db', '/archives/', 'zz'].join('\x00'), new Uint8Array([1]));
 
     const payload = await source.engine.exportBackup(['full']);
+    payload.kv!.push({ key: PEER_LAST_SEEN_KEY, value: { [ID]: 1_700_000_000_000 } });
 
     // A fresh device that already has its own (to-be-wiped) data:
     const target = makeEngine();
@@ -454,6 +467,8 @@ describe('full restore (wipe & rewrite)', () => {
     expect(target.kv.get('settings:debug-enable')).toBe(true);
     expect(target.kv.has('cache:stale')).toBe(false);
     expect(target.kv.has('data:existing')).toBe(false);
+    // Nor does a restore bring in last-seen times, even from a file that names them.
+    expect(target.kv.has(PEER_LAST_SEEN_KEY)).toBe(false);
     expect(target.storage.store.get('a-chunk')).toEqual(new Uint8Array([7, 8]));
     expect(target.storage.store.get(['keyhive-db', '/archives/', 'zz'].join('\x00'))).toEqual(new Uint8Array([1]));
     expect(target.storage.store.has('old-chunk')).toBe(false);

@@ -17,7 +17,7 @@ import {
   onRendezvousEvent,
   type DeviceInfo,
 } from './keyhive-api';
-import { usePeerList, usePeerTransports, onDeviceNamesUpdated, type PeerTransport } from '../worker-api';
+import { usePeerList, usePeerTransports, usePeerLastSeen, onDeviceNamesUpdated, type PeerTransport } from '../worker-api';
 import { getDeviceName } from '../device-names';
 import { generateDefaultDeviceName } from '../lib/device-name';
 import { agentIdOfPeerId } from '../../../shared/peer-id';
@@ -86,26 +86,36 @@ export interface DeviceStatus {
   online: boolean;
   /** Transport when online: 'direct' WebRTC channel or via the relay. */
   transport?: PeerTransport;
+  /**
+   * When offline: the last time this device heard from it (epoch ms), if it
+   * ever has — see shared/peer-last-seen.ts. Never set on an online status.
+   */
+  lastSeen?: number;
 }
 
 /**
  * Collapse several devices' statuses into a single status for the user/group
  * that owns them, favouring the most-connected: any device on a direct (P2P)
  * channel wins, else any device online via the relay, else offline. Used to
- * summarise a user-group (all a contact's devices) as one presence dot.
+ * summarise a user-group (all a contact's devices) as one presence dot. With
+ * none online, the group was last seen when its most recent device was.
  */
 export function mostConnectedStatus(
   statuses: Record<string, DeviceStatus>,
   deviceIds: string[],
 ): DeviceStatus {
   let best: DeviceStatus = { online: false };
+  let lastSeen: number | undefined;
   for (const id of deviceIds) {
     const s = statuses[id];
-    if (!s?.online) continue;
+    if (!s?.online) {
+      if (s?.lastSeen !== undefined && (lastSeen === undefined || s.lastSeen > lastSeen)) lastSeen = s.lastSeen;
+      continue;
+    }
     if (s.transport === 'direct') return { online: true, transport: 'direct' };
     best = { online: true, transport: 'relay' };
   }
-  return best;
+  return best.online || lastSeen === undefined ? best : { online: false, lastSeen };
 }
 
 /**
@@ -116,10 +126,15 @@ export function mostConnectedStatus(
  * two peerIds with the same agentId: the new connection and the old one that
  * has not timed out yet. The device is as connected as its best peerId — a
  * direct channel on either wins, whatever order the list is in.
+ *
+ * A device that is not connected but has been heard from (`lastSeen`, by
+ * agentId) gets an offline status carrying that time. The engine keeps a time
+ * for connected devices too; those are not shown, so they are not copied.
  */
 export function deviceStatusesFromPeers(
   peers: readonly string[],
   transports: Readonly<Record<string, 'direct' | 'relay'>>,
+  lastSeen: Readonly<Record<string, number>> = {},
 ): Record<string, DeviceStatus> {
   const statuses: Record<string, DeviceStatus> = {};
   for (const peerId of peers) {
@@ -128,6 +143,9 @@ export function deviceStatusesFromPeers(
     if (statuses[agentId]?.transport === 'direct') continue;
     statuses[agentId] = { online: true, transport };
   }
+  for (const [agentId, at] of Object.entries(lastSeen)) {
+    if (!statuses[agentId]) statuses[agentId] = { online: false, lastSeen: at };
+  }
   return statuses;
 }
 
@@ -135,10 +153,12 @@ export function deviceStatusesFromPeers(
  * Live per-device connectivity, keyed by base64 agentId. A device is online iff
  * the relay's peer list contains a peerId whose prefix is that agentId.
  * The map covers every connected peer, not just the user's own devices — callers
- * look up by agentId, so extra keys are harmless. Absent key = offline.
+ * look up by agentId, so extra keys are harmless. Absent key = offline and
+ * never heard from; an offline device that has been carries `lastSeen`.
  */
 export function useDeviceStatuses(): Record<string, DeviceStatus> {
   const peers = usePeerList();
   const transports = usePeerTransports();
-  return useMemo(() => deviceStatusesFromPeers(peers, transports), [peers, transports]);
+  const lastSeen = usePeerLastSeen();
+  return useMemo(() => deviceStatusesFromPeers(peers, transports, lastSeen), [peers, transports, lastSeen]);
 }

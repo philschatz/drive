@@ -22,9 +22,10 @@ import { validateDocument, markerFieldsFor, type MarkerField, DRIVE_SETTINGS_TYP
 import { KeyhiveOps, bytesToBase64, base64ToBytes, errMsg } from './keyhive-ops';
 import { LRU } from './lru-cache';
 import {
-  KEYS, CACHE_PREFIX, queryCacheKey, validationCacheKey, docCachePrefix, hashStr,
+  KEYS, CACHE_PREFIX, PEER_LAST_SEEN_KEY, queryCacheKey, validationCacheKey, docCachePrefix, hashStr,
   type QueryCacheEntry,
 } from './storage-keys';
+import { PeerLastSeen } from './peer-last-seen';
 import { createKeyhiveRepo, type KeyhiveRepo } from './keyhive-repo';
 import { KeyhiveResetRequiredError, KEYHIVE_STORAGE_GENERATION } from './keyhive-format';
 import { buildBackupDocEntry } from './legacy-backup';
@@ -120,6 +121,9 @@ export function headsEqual(a: string[] | undefined, b: string[]): boolean {
 export function visiblePeerIds(repoPeers: readonly string[]): string[] {
   return repoPeers.filter((p) => p !== RELAY_PEER_ID);
 }
+
+/** How often the connected devices' last-heard times are stored (peer-last-seen.ts). */
+const PEER_LAST_SEEN_FLUSH_MS = 60_000;
 
 export class EngineCore {
   protected host: EngineHost;
@@ -1144,6 +1148,25 @@ export class EngineCore {
       this.lastViewedHeads = {};
     }
 
+    // When each other device was last heard from (peer-last-seen.ts) — what an
+    // offline row shows. Device-local like the seen state above, and in no
+    // backup. Built before the repo: the channel reports messages to it from
+    // the moment a peer is there.
+    let storedLastSeen: unknown = null;
+    try {
+      storedLastSeen = await this.host.kv.get<unknown>(PEER_LAST_SEEN_KEY);
+    } catch (err) {
+      log.warn('failed to read peer last-seen times:', errMsg(err));
+    }
+    const lastSeen = new PeerLastSeen({
+      stored: storedLastSeen,
+      save: (seen) => {
+        this.host.kv.set(PEER_LAST_SEEN_KEY, seen)
+          .catch((err) => log.warn('failed to store peer last-seen times:', errMsg(err)));
+      },
+      announce: (seen) => this.emit({ type: 'peer-last-seen', seen }),
+    });
+
     try {
       const kh = await createKeyhiveRepo({
         storage: this.host.storage,
@@ -1164,6 +1187,7 @@ export class EngineCore {
         // The friend roster lives in settings; with the groups keyhive knows
         // share a document, it is who this device is related to.
         friendGroupIds: () => Object.keys(this.settingsSurface.driveSettingsDoc()?.friends ?? {}),
+        onPeerHeard: (peerId) => lastSeen.heard(peerId),
         onBeforeShareConfigChanged: () => {
           // After keyhive ingests remote ops, (re)resolve the settings doc (so a
           // deferred pointer or a just-synced settings doc loads) AND reconcile the
@@ -1217,9 +1241,26 @@ export class EngineCore {
         void this.rendezvousSurface.refreshRelayWatch();
       });
 
+      // The last-seen record is told first, so its push precedes the peer
+      // list that drops the device: a row is never drawn offline without its time.
       const ns = this.repo.networkSubsystem;
-      ns.on('peer', () => this.postStatus());
-      ns.on('peer-disconnected', () => this.postStatus());
+      ns.on('peer', ({ peerId }: { peerId: string }) => {
+        if (peerId !== RELAY_PEER_ID) lastSeen.connected(peerId);
+        this.postStatus();
+      });
+      ns.on('peer-disconnected', ({ peerId }: { peerId: string }) => {
+        if (peerId !== RELAY_PEER_ID) lastSeen.disconnected(peerId);
+        this.postStatus();
+      });
+      // A peer announced before these listeners were attached.
+      for (const peerId of visiblePeerIds(this.repo.peers)) lastSeen.connected(peerId);
+      // Devices that are offline at startup show their time from the first paint.
+      this.emit({ type: 'peer-last-seen', seen: lastSeen.current() });
+      // Nothing announces a tab being closed, so the connected devices' times
+      // are stored as it goes; a closed tab or a crash loses at most this long.
+      const lastSeenFlush = setInterval(() => lastSeen.flush(), PEER_LAST_SEEN_FLUSH_MS);
+      // Node only (browser timers are numbers): must not hold a CLI command open.
+      (lastSeenFlush as any).unref?.();
 
       log.info('secure repo created, peerId:', this.repo.peerId);
 
@@ -1249,6 +1290,14 @@ export class EngineCore {
       // if the socket isn't open yet, the onSocketOpen re-send covers it).
       void this.rendezvousSurface.refreshRelayWatch();
       this.emit({ type: 'kh-ready' });
+      // A device or friend removed since is nobody's row any more: forget its
+      // last-seen time. Not awaited — the declaration above asks the same
+      // question, and startup does not wait on it. And not on an empty answer:
+      // that is as likely a keyhive that could not list its groups as a device
+      // related to no one, and then every time would be dropped for nothing.
+      void kh.relations.get()
+        .then((related) => { if (related.size > 0) lastSeen.prune((device) => related.has(device)); })
+        .catch((err) => log.warn('pruning peer last-seen times failed:', errMsg(err)));
     } catch (khErr: any) {
       if (khErr instanceof KeyhiveResetRequiredError) {
         // Old-format keyhive state. Not a failure to report as one: nothing was

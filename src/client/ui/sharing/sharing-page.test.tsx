@@ -45,6 +45,8 @@ jest.mock('../common/use-devices', () => ({
       const s = statuses[id];
       if (s?.online) return s;
     }
+    // Offline: the first device's status, which may carry a last-seen time.
+    for (const id of ids) if (statuses[id]) return statuses[id];
     return { online: false };
   },
 }));
@@ -173,6 +175,22 @@ describe('SharingPage — member list', () => {
     // userGroupId presence broadcasts, so this row is the editor's colour.
     expect(screen.queryAllByTestId('peer-dot').map(n => n.getAttribute('data-identity')))
       .toEqual(['direct', 'relayed', 'offline']);
+  });
+
+  it('shows when an offline member was last seen, in place of "Offline"', async () => {
+    mockGetMyAccess.mockResolvedValue('Read');
+    mockGetDocMembers.mockResolvedValue({ members: [member('seen'), member('never')] });
+    mockNames = { seen: 'Ana', never: 'Ben' };
+    mockStatuses = { 'seen-dev': { online: false, lastSeen: Date.now() - 3 * 3_600_000 } };
+
+    render(<SharingPage docId="doc-1" />);
+
+    await waitFor(() => expect(screen.queryAllByTestId('member-row')).toHaveLength(2));
+    expect(screen.queryAllByTestId('member-transport').map(n => n.textContent))
+      .toEqual(['3 hours ago', 'Offline']);
+    // Both dots are the grey offline one: a time is not reachability.
+    expect(screen.queryAllByTestId('peer-dot').map(n => n.getAttribute('data-online')))
+      .toEqual(['false', 'false']);
   });
 
   it('shows each member\'s role, defaulting to read', async () => {

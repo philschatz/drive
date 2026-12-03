@@ -2,7 +2,8 @@
  * DeviceList — the user's linked devices, as Material rows.
  *
  * Each row states the device: presence dot, name (or truncated id), how it is
- * reachable, and its access level. Tapping a row opens DeviceOptionsSheet, which
+ * reachable — or when it last was — and its access level; the row itself is the
+ * shared PeerRow. Tapping a row opens DeviceOptionsSheet, which
  * is where any of that *changes* — the same tap-row-opens-a-sheet idiom the
  * Sharing and Friends pages use, replacing the inline name field, role dropdown
  * and trash button this row used to carry.
@@ -29,7 +30,7 @@ import { useConfirm } from '@/common/ConfirmSheet';
 import { RolePickerSheet } from '../sharing/RolePickerSheet';
 import { DeviceOptionsSheet } from './DeviceOptionsSheet';
 import { getDeviceName, setDeviceName, removeDeviceName } from '../device-names';
-import { PeerDot } from '@/common/PeerDot';
+import { PeerRow } from '@/common/PeerRow';
 import type { DeviceInfo } from '@/common/keyhive-api';
 import type { DeviceStatus } from '@/common/use-devices';
 
@@ -104,54 +105,35 @@ export function DeviceList({ devices, onRemove, onChangeRole, statuses }: {
       ) : (
         <md-list style={{ background: 'transparent' }}>
           {devices.map(dev => {
-            const status = statuses?.[dev.agentId];
+            // Your own device is not a peer, so a status here would render the
+            // grey offline dot — a lie. A glyph instead, and no status text.
+            // The same when the caller supplied no connectivity at all.
+            const isPeer = !!statuses && !dev.isMe;
             return (
-              <md-list-item
+              <PeerRow
                 key={dev.agentId}
-                type="button"
                 data-testid="device-row"
                 onClick={() => setOptionsFor(dev)}
-              >
-                <span slot="start" className="inline-flex items-center justify-center w-6">
-                  {dev.isMe || !statuses ? (
-                    // Your own device is not a peer, so a PeerDot here would render
-                    // the grey offline dot — a lie. A glyph instead.
-                    <span className="material-symbols-outlined text-on-surface-variant" style={{ fontSize: 20 }}>
-                      {dev.isMe ? 'smartphone' : 'devices'}
-                    </span>
-                  ) : (
-                    <PeerDot
-                      identityKey={dev.agentId}
-                      online={status?.online ?? false}
-                      direct={status?.transport === 'direct'}
-                      label={nameOf(dev)}
-                      sizeClass="w-2.5 h-2.5"
-                    />
-                  )}
-                </span>
-
-                <div slot="headline" className={dev.name ? undefined : 'text-muted-foreground'} title={dev.agentId}>
-                  {nameOf(dev)}
-                </div>
-
-                {dev.isMe && <div slot="supporting-text">This device</div>}
-
-                <span slot="end" className="flex items-center gap-2">
-                  {statuses && !dev.isMe && (
-                    // Name the transport, not just reachability — same wording as
-                    // the Sharing page, since the dot's fill alone can't say which
-                    // of two online devices is direct.
-                    <span className="text-xs text-muted-foreground whitespace-nowrap" data-testid="device-transport">
-                      {!status?.online ? 'Offline' : status?.transport === 'direct' ? 'P2P' : 'Via relay'}
-                    </span>
-                  )}
-                  {/* accessTitle already returns "Admin"/"Edit"/"Read", and "No
-                      access" for null — so no `capitalize` and no null branch. */}
+                identityKey={dev.agentId}
+                name={dev.name}
+                placeholder={nameOf(dev)}
+                // A device with no entry is offline and was never heard from.
+                status={isPeer ? statuses[dev.agentId] ?? { online: false } : undefined}
+                statusTestId="device-transport"
+                start={isPeer ? undefined : (
+                  <span className="material-symbols-outlined text-on-surface-variant" style={{ fontSize: 20 }}>
+                    {dev.isMe ? 'smartphone' : 'devices'}
+                  </span>
+                )}
+                detail={dev.isMe ? 'This device' : undefined}
+                end={
+                  // accessTitle already returns "Admin"/"Edit"/"Read", and "No
+                  // access" for null — so no `capitalize` and no null branch.
                   <span className="text-xs text-muted-foreground whitespace-nowrap" data-testid="device-role">
                     {accessTitle(dev.role)}
                   </span>
-                </span>
-              </md-list-item>
+                }
+              />
             );
           })}
         </md-list>

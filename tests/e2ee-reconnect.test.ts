@@ -29,6 +29,19 @@ describe('reconnecting', () => {
     await relay?.close();
   });
 
+  it('keeps hearing from a connected peer that has nothing to say', async () => {
+    // What "last seen" rests on (src/shared/peer-last-seen.ts): a device that
+    // disappears is given the time of its last message, so a connected peer
+    // must never be quiet for long. Nothing is being edited here — this is
+    // keyhive's periodic sync check, sent every `syncRequestInterval`. If an
+    // upgrade of the bridge stops it, last-seen times start reading too early.
+    await waitFor(() => alice.connectedPeerIds().includes(bob.peerId) && bob.connectedPeerIds().includes(alice.peerId), 'the two to be connected');
+    for (const [listener, peer] of [[alice, bob], [bob, alice]] as const) {
+      const before = listener.heardFrom(peer.peerId);
+      await waitFor(() => listener.heardFrom(peer.peerId) >= before + 3, `${listener.name} to keep hearing from an idle ${peer.name}`, 15_000);
+    }
+  });
+
   it('catches a peer up after it reloads', async () => {
     const { docId, handle } = await createSharedDoc(alice, bob, { v: 0 });
     expect((await openDoc(bob, docId)).doc().v).toBe(0);
@@ -36,6 +49,9 @@ describe('reconnecting', () => {
     const before = bob.peerId;
     await bob.close();
     await waitFor(() => !alice.connectedPeerIds().includes(before), 'alice to see bob leave');
+    // The boot that left is heard from no more: what alice has by now is its last message.
+    const heardBeforeLeaving = alice.heardFrom(before);
+    expect(heardBeforeLeaving).toBeGreaterThan(0);
     handle.change((d: any) => { d.v = 1; d.whileAway = true; });
 
     bob = await startPeer('bob', relay.url, { reloadOf: bob });
@@ -47,6 +63,10 @@ describe('reconnecting', () => {
     await waitFor(() => bobsCopy.doc().whileAway === true, 'the reloaded peer to catch up');
     bobsCopy.change((d: any) => { d.fromBob = 'after the reload'; });
     await waitFor(() => handle.doc().fromBob === 'after the reload', 'a change from the reloaded peer to arrive');
+
+    // Everything since came from the new boot, under its own peerId.
+    expect(alice.heardFrom(before)).toBe(heardBeforeLeaving);
+    expect(alice.heardFrom(bob.peerId)).toBeGreaterThan(0);
   });
 
   it('recovers when the relay socket drops and reconnects', async () => {

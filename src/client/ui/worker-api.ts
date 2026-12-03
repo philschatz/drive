@@ -323,6 +323,12 @@ let wsConnected = false;
 type PeerListListener = (peers: string[]) => void;
 const peerListListeners = new Set<PeerListListener>();
 
+// When this device last heard from each other device (device agentId → epoch
+// ms), pushed whole by the engine at boot and whenever a device goes offline.
+let peerLastSeen: Record<string, number> = {};
+type PeerLastSeenListener = (seen: Record<string, number>) => void;
+const peerLastSeenListeners = new Set<PeerLastSeenListener>();
+
 // Per-peer sync transport: 'direct' once a WebRTC data channel is open, else 'relay'.
 export type PeerTransport = 'direct' | 'relay';
 type P2pStatusListener = (peerId: string, transport: PeerTransport) => void;
@@ -430,6 +436,10 @@ transport.onMessage((msg: WorkerToMain) => {
       for (const fn of peerListListeners) fn(workerPeers);
       break;
     }
+    case 'peer-last-seen':
+      peerLastSeen = msg.seen;
+      for (const fn of peerLastSeenListeners) fn(peerLastSeen);
+      break;
     case 'ws-status':
       wsConnected = msg.connected;
       for (const fn of wsStatusListeners) fn(msg.connected);
@@ -562,6 +572,25 @@ export function usePeerList(): string[] {
   }, []);
 
   return peers;
+}
+
+/**
+ * When this device last heard from each other device, by device agentId (epoch
+ * ms). What an offline row shows; a connected device's entry can be a minute
+ * old, and is not for display. Device-local — see shared/peer-last-seen.ts.
+ */
+export function usePeerLastSeen(): Record<string, number> {
+  const [seen, setSeen] = useState(() => peerLastSeen);
+
+  useEffect(() => {
+    const listener: PeerLastSeenListener = (s) => setSeen(s);
+    peerLastSeenListeners.add(listener);
+    // A push that landed between the first render and this effect.
+    setSeen(peerLastSeen);
+    return () => { peerLastSeenListeners.delete(listener); };
+  }, []);
+
+  return seen;
 }
 
 /** Snapshot of currently-connected peerIds (non-reactive; used by tests). */

@@ -147,6 +147,8 @@ export interface HarnessPeer {
   removeDevice(device: HarnessPeer): Promise<void>;
   /** PeerIds the Repo currently lists as connected, minus the relay itself. */
   connectedPeerIds(): string[];
+  /** How many messages from that peer have opened on this peer's secure channel (`onPeerHeard`). */
+  heardFrom(peerId: string): number;
   /** Cut this peer's relay socket; the adapter reconnects on its own, as after a network blip. */
   dropSocket(): void;
   /** Write an arbitrary frame onto this peer's relay socket (what a modified client could send). */
@@ -269,6 +271,7 @@ export async function startPeer(name: string, relayUrl: string, opts: StartPeerO
       // would keep the process alive that long after the last test.
       subductionTimeouts: { syncMs: 3_000, defaultMs: 3_000, healInitialDelayMs: 100, healMaxDelayMs: 1_000 },
     };
+  const heard = new Map<string, number>();
   kr = await createKeyhiveRepo({
     storage,
     networkAdapter: adapter,
@@ -276,6 +279,7 @@ export async function startPeer(name: string, relayUrl: string, opts: StartPeerO
     getUserGroupId: async () => userGroupId,
     setUserGroupId: async (id) => { userGroupId = id; },
     friendGroupIds: () => roster,
+    onPeerHeard: (peerId) => { heard.set(peerId, (heard.get(peerId) ?? 0) + 1); },
     // Keyhive learned something: who this device is related to may have changed.
     onBeforeShareConfigChanged: () => { kr?.relations.invalidate(); void declare(); },
     ...timings,
@@ -335,6 +339,7 @@ export async function startPeer(name: string, relayUrl: string, opts: StartPeerO
       void declare();
     },
     connectedPeerIds: () => (booted.repo.peers as string[]).filter((id) => id !== RELAY_PEER_ID),
+    heardFrom: (peerId) => heard.get(peerId) ?? 0,
     dropSocket: () => ws.socket?.close(),
     sendRelayFrame: (frame) => sendOverlayFrame(frame),
     transportOf: (peerId) => transports.get(peerId) ?? 'relay',

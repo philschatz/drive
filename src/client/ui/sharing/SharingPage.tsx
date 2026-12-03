@@ -24,7 +24,7 @@ import {
 import type { MemberInfo, MemberRole } from '../../../shared/keyhive-types';
 import { getFriendName, setFriendName, mergeCachedFriends } from '../friend-names';
 import { useDeviceStatuses, mostConnectedStatus, type DeviceStatus } from '../common/use-devices';
-import { PeerDot } from '../common/PeerDot';
+import { PeerRow } from '../common/PeerRow';
 import { docUrl } from '../common/doc-urls';
 import { AddFriendSheet } from '../settings/AddFriendSheet';
 import { AddPeopleSheet } from './AddPeopleSheet';
@@ -222,36 +222,24 @@ export function SharingPage({ docId }: { docId?: string; path?: string }) {
 
       <md-list style={{ background: 'transparent' }}>
         {visibleMembers.map(({ member, status, name }) => (
-          <md-list-item
+          <PeerRow
             key={member.agentId}
-            type="button"
             data-testid="member-row"
             onClick={() => setOptionsFor(member)}
-          >
-            <span slot="start" className="inline-flex items-center justify-center w-6">
-              {/* member.agentId IS the identity key: for a group it is byte-identical
-                  to the userGroupId peers broadcast in presence, so this dot is exactly
-                  the colour the editor paints for the same person. */}
-              <PeerDot
-                identityKey={member.agentId}
-                online={status.online}
-                direct={status.transport === 'direct'}
-                label={name || member.agentId}
-                sizeClass="w-2.5 h-2.5"
-              />
-            </span>
-            <div slot="headline" className={name ? '' : 'text-muted-foreground'} title={member.agentId}>
-              {name || `${member.agentId.slice(0, 8)}…`}
-            </div>
-            <span slot="end" className="flex items-center gap-2">
-              <span className="text-xs text-muted-foreground whitespace-nowrap" data-testid="member-transport">
-                {!status.online ? 'Offline' : status.transport === 'direct' ? 'P2P' : 'Via relay'}
-              </span>
+            // member.agentId IS the identity key: for a group it is byte-identical
+            // to the userGroupId peers broadcast in presence, so this dot is exactly
+            // the colour the editor paints for the same person.
+            identityKey={member.agentId}
+            name={name || undefined}
+            placeholder={`${member.agentId.slice(0, 8)}…`}
+            status={status}
+            statusTestId="member-transport"
+            end={
               <span className="text-xs text-muted-foreground capitalize" data-testid="member-role">
                 {member.role ?? 'read'}
               </span>
-            </span>
-          </md-list-item>
+            }
+          />
         ))}
       </md-list>
 

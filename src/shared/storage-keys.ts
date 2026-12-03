@@ -84,6 +84,17 @@ export const queryCacheKey = (docId: string, filter: string) =>
   `${CACHE_PREFIX}query:${docId}:${hashStr(filter)}`;
 export const validationCacheKey = (docId: string) => `${CACHE_PREFIX}query:${docId}:validation`;
 export const docCachePrefix = (docId: string) => `${CACHE_PREFIX}query:${docId}:`;
+/**
+ * When this device last heard from each other device (`LastSeenMap`,
+ * peer-last-seen.ts): what an offline row shows in place of "Offline".
+ * Device-local — never in the DriveSettings doc, never sent to a peer — and a
+ * `cache:` key because it must not travel in a backup either: the export and
+ * the restore both skip this prefix. Unlike the query cache it is not
+ * regenerated on demand but re-observed, so clearing caches forgets the times
+ * until each device has been seen again. The CLI's store does not persist
+ * `cache:*`, so a headless peer keeps them in memory only.
+ */
+export const PEER_LAST_SEEN_KEY = `${CACHE_PREFIX}peer-last-seen`;
 
 // ── Settings registry ───────────────────────────────────────────────────────
 
