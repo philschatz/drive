@@ -1,7 +1,7 @@
 /**
- * The cards on the Prompts and Pin down tabs: a photo moment to write up, an
- * empty stretch of life to fill (with the chapters you were in then), a
- * stretch with nowhere to live yet, a chapter short of memories, and one
+ * The cards on the Prompts and Pin down tabs: a photo moment to write up and
+ * an empty stretch of life to fill (each with the chapters you were in then),
+ * a stretch with nowhere to live yet, a chapter short of memories, and one
  * before/after question at a time.
  */
 import { Button } from '@/components/ui/button';
@@ -16,12 +16,14 @@ import { mapUrl, geoText } from './map-link';
 
 const card = 'rounded-2xl border p-4 mb-3 flex flex-col gap-3';
 
-export function PromptCard({ docId, promptKey, prompt, birth, canEdit, onWrite, onSkip }: {
+export function PromptCard({ docId, promptKey, prompt, birth, canEdit, onWrite, onSkip, backThen = [] }: {
   docId?: string;
   promptKey: string;
   prompt: TimelinePrompt;
   birth?: string;
   canEdit: boolean;
+  /** The chapters under way during the moment: memory cues. */
+  backThen?: ChapterChip[];
   onWrite: (key: string) => void;
   onSkip: (key: string) => void;
 }) {
@@ -60,6 +62,8 @@ export function PromptCard({ docId, promptKey, prompt, birth, canEdit, onWrite, 
           <div className="mt-1">What was happening here?</div>
         </div>
       </div>
+      {/* The card's full width, not the column beside the thumbnail: three chapters at once is ordinary. */}
+      <BackThen chips={backThen} testId="prompt-chapter" className="text-sm" />
       {others.length > 0 && (
         <div className="flex gap-2 overflow-x-auto" data-testid="prompt-photos">
           {others.map(id => {
@@ -83,16 +87,22 @@ export function PromptCard({ docId, promptKey, prompt, birth, canEdit, onWrite, 
 /** A chapter as a small coloured label. */
 export interface ChapterChip { uid: string; title: string; color?: string; icon: string }
 
-function Chips({ chips }: { chips: ChapterChip[] }) {
+/** The chapters under way at a card's time, as memory cues. Nothing when there are none. */
+function BackThen({ chips, testId, className = '' }: { chips: ChapterChip[]; testId: string; className?: string }) {
+  if (!chips.length) return null;
   return (
-    <span className="inline-flex flex-wrap gap-1 align-middle">
+    // One wrapping row with the label as its first item: the label stays centred on the
+    // first line of chips however many lines follow. (Baseline alignment sits it too low —
+    // the icon font sets a chip's baseline.)
+    <div className={`flex flex-wrap items-center gap-1 text-muted-foreground ${className}`}>
+      <span className="mr-1">Back then:</span>
       {chips.map(c => (
-        <span key={c.uid} data-testid="gap-chapter" className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs">
+        <span key={c.uid} data-testid={testId} className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs">
           <span aria-hidden="true" className="material-symbols-outlined text-sm" style={c.color ? { color: c.color } : undefined}>{c.icon}</span>
           {c.title}
         </span>
       ))}
-    </span>
+    </div>
   );
 }
 
@@ -115,7 +125,7 @@ export function GapCard({ gap, birth, canEdit, onAdd, onNothing, backThen = [] }
         {/* Month precision: a gap's ends are best guesses, not known days. */}
         <div className="font-semibold">Nothing between {formatPartial(partialOf(gap.lo, 'month'))} and {formatPartial(partialOf(gap.hi, 'month'))} yet{ages}.</div>
         <div className="mt-1">What do you remember from around {fromDay(Math.floor((gap.lo + gap.hi) / 2)).year}?</div>
-        {backThen.length > 0 && <div className="mt-2 flex items-center gap-2 text-muted-foreground">Back then: <Chips chips={backThen} /></div>}
+        <BackThen chips={backThen} testId="gap-chapter" className="mt-2" />
       </div>
       {canEdit && (
         <div className="flex gap-2 justify-end">

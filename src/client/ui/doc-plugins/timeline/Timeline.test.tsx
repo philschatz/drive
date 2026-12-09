@@ -28,10 +28,16 @@ const base = (over: Record<string, unknown> = {}) => ({
 const events = () => mock.__getDoc(DOC).events as Record<string, any>;
 const titles = () => screen.queryAllByTestId('timeline-row').map(r => r.querySelector('[slot="headline"]')!.textContent);
 
-async function renderTimeline(doc: Record<string, unknown>) {
+/** Mounts the container where it opens: on the Prompts tab. */
+async function mount(doc: Record<string, unknown>) {
   mock.__setDoc(DOC, doc);
   render(<Timeline docId={DOC} />);
   await waitFor(() => expect(screen.getByTestId('timeline-tabs')).toBeTruthy());
+}
+/** Mounts it and goes to the Timeline tab, where most of these tests work. */
+async function renderTimeline(doc: Record<string, unknown>) {
+  await mount(doc);
+  openTab(/Timeline/);
 }
 const openTab = (name: RegExp) => fireEvent.click(within(screen.getByTestId('timeline-tabs')).getByRole('tab', { name }));
 const close = () => fireEvent.click(screen.getByRole('button', { name: 'Close' }));
@@ -40,6 +46,16 @@ describe('Timeline container', () => {
   let writes: jest.SpyInstance;
   beforeEach(() => { mock.__reset(); __clearThumbCache(); writes = jest.spyOn(api, 'updateDoc'); });
   afterEach(() => writes.mockRestore());
+
+  it('opens on the Prompts tab', async () => {
+    await mount(base({ events: { a: ev('Started school', { when: year(1993) }) } }));
+    expect(within(screen.getByTestId('timeline-tabs')).getByRole('tab', { selected: true }).getAttribute('data-tab')).toBe('prompts');
+    expect(screen.getByTestId('timeline-prompts')).toBeTruthy();
+    expect(screen.queryByTestId('timeline-list')).toBeNull();
+    // The Timeline tab is still the first pill; only what is open changes.
+    expect(within(screen.getByTestId('timeline-tabs')).getAllByRole('tab').map(t => t.getAttribute('data-tab')))
+      .toEqual(['timeline', 'prompts', 'pin', 'revisit']);
+  });
 
   it('lists entries newest first (birth at the bottom) under year headers, with gap rows and an Undated section on top', async () => {
     await renderTimeline(base({
@@ -487,6 +503,28 @@ describe('Timeline container', () => {
       const [uid, entry] = Object.entries(events())[0] as [string, any];
       expect(entry).toMatchObject({ title: 'Beach weekend', location: 'Galveston', start: '2014-06-12', links: { p1: link } });
       expect(mock.__getDoc(DOC).prompts['photo-p1'].entry).toBe(uid);
+    });
+
+    it('a prompt card names the chapters the moment falls in', async () => {
+      const chips = () => within(screen.getByTestId('timeline-prompt')).queryAllByTestId('prompt-chapter').map(x => x.textContent);
+      await renderTimeline({
+        ...withPrompt(),
+        events: {
+          home: ev('Chicago', { chapter: 'place', when: year(2005) }),
+          jamie: ev('Dating Jamie', { chapter: 'people', when: year(2010), until: year(2012) }),
+        },
+      });
+      openTab(/Prompts/);
+      // June 2014: still in Chicago, and Jamie ended in 2012.
+      expect(chips()).toEqual(['homeChicago']);
+      expect(screen.getByTestId('timeline-prompt').textContent).toContain('Back then:');
+    });
+
+    it('a prompt card says nothing about chapters when there are none', async () => {
+      await renderTimeline(withPrompt());
+      openTab(/Prompts/);
+      expect(within(screen.getByTestId('timeline-prompt')).queryAllByTestId('prompt-chapter')).toEqual([]);
+      expect(screen.getByTestId('timeline-prompt').textContent).not.toContain('Back then:');
     });
 
     it('the people in a moment show on the card, go into the entry, and can be taken off it', async () => {

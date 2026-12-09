@@ -13,7 +13,7 @@
  * them newest first. "Up" means newer.
  */
 import type { TimelineDocument, TimelineEvent, ChapterKind } from '../schemas/timeline';
-import { bestDay, boundsOf, dayOf } from './fuzzy-date';
+import { bestDay, boundsOf, dayOf, type FuzzyDate } from './fuzzy-date';
 import { displayDay, isOngoing, type Bounds } from './order';
 import { memoryWeight, pinThreshold } from './planner';
 
@@ -150,6 +150,19 @@ export function chaptersAt(spans: Map<string, ChapterSpan>, day: number): Chapte
 /** The chapters under way at any point in [lo, hi] (by best guess), oldest first. */
 export function chaptersDuring(spans: Map<string, ChapterSpan>, lo: number, hi: number): ChapterSpan[] {
   return [...spans.values()].filter(s => s.from <= hi && lo <= s.to).sort((a, b) => a.from - b.from || b.to - a.to);
+}
+
+/**
+ * The chapters under way during a moment given as fuzzy dates (a photo
+ * prompt's `when`…`until`), oldest first: from the earliest it can have begun
+ * to the latest it can have ended. A side the dates leave open falls back to
+ * the best day, then to the other side. None when the moment is undated.
+ */
+export function chaptersInMoment(spans: Map<string, ChapterSpan>, when: FuzzyDate | undefined, until?: FuzzyDate): ChapterSpan[] {
+  const lo = boundsOf(when).lo ?? bestDay(when);
+  const hi = boundsOf(until ?? when).hi ?? bestDay(until ?? when);
+  if (lo === undefined && hi === undefined) return [];
+  return chaptersDuring(spans, lo ?? hi!, hi ?? lo!);
 }
 
 // ── Prompts ──────────────────────────────────────────────────────────────────

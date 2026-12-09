@@ -4,7 +4,7 @@
  * Tabs: the Timeline itself; Prompts (photo moments from an outside
  * photo feeder, and the emptiest stretches of life); Pin down (one
  * before/after question at a time, narrowing the vaguest dates); Revisit
- * (entries flagged to come back to).
+ * (entries flagged to come back to). The document opens on Prompts.
  *
  * All date reasoning is in src/shared/timeline (order.ts, planner.ts); every
  * write is a self-contained function from changes.ts, so the same code serves
@@ -31,7 +31,7 @@ import * as changes from '../../../../shared/timeline/changes';
 import { newEntryId } from '../../../../shared/timeline/ids';
 import { effectiveBounds, displayOrder, type Conflict } from '../../../../shared/timeline/order';
 import {
-  chapterLayout, chapterSpans, chaptersAt, placeGaps, hasPlaces, chapterCards, type ChapterGap,
+  chapterLayout, chapterSpans, chaptersAt, chaptersInMoment, placeGaps, hasPlaces, chapterCards, type ChapterGap,
 } from '../../../../shared/timeline/chapters';
 import {
   nextDateQuestion, pinTargets, largestGaps, placeBetween, applyPivotAnswer, targetKey,
@@ -99,7 +99,8 @@ export function Timeline({ docId, readOnly }: { docId?: string; rest?: string; r
   const [birth, setBirth] = useState<string | undefined>(undefined);
   const [events, setEvents] = useState<Record<string, TimelineEvent>>({});
   const [prompts, setPrompts] = useState<Record<string, TimelinePrompt>>({});
-  const [tab, setTab] = useState<Tab>('timeline');
+  // The document opens on Prompts, not on the list (the first pill).
+  const [tab, setTab] = useState<Tab>('prompts');
   const [arranging, setArranging] = useState(false);
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [birthOpen, setBirthOpen] = useState(false);
@@ -444,7 +445,8 @@ export function Timeline({ docId, readOnly }: { docId?: string; rest?: string; r
             {placeCard && <PlaceGapCard gap={placeCard.gap} birth={birth} canEdit={canEdit} onAdd={placeAdd} onSkip={placeSkip} />}
             {openPrompts.map(([key, p]) => (
               <PromptCard key={key} docId={docId} promptKey={key} prompt={p} birth={birth} canEdit={canEdit}
-                onWrite={writePrompt} onSkip={k => write(changes.dismissPrompt, k)} />
+                onWrite={writePrompt} onSkip={k => write(changes.dismissPrompt, k)}
+                backThen={chaptersInMoment(spans, p.when, p.until).map(c => chipOf(c.uid))} />
             ))}
             {cards.map(c => (
               <ChapterCard key={c.uid} chip={chipOf(c.uid)} dates={chapterDates(events[c.uid], birth)} memories={c.memories}

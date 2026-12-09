@@ -1,7 +1,7 @@
 import { effectiveBounds, displayOrder } from './order';
-import { dayOf, fromDay } from './fuzzy-date';
+import { dayOf, fromDay, type FuzzyDate } from './fuzzy-date';
 import {
-  chapterSpans, chapterLayout, cellAtRow, coversBetween, memoriesIn, chaptersAt, chaptersDuring, placeGaps, hasPlaces, chapterCards,
+  chapterSpans, chapterLayout, cellAtRow, coversBetween, memoriesIn, chaptersAt, chaptersDuring, chaptersInMoment, placeGaps, hasPlaces, chapterCards,
 } from './chapters';
 import type { TimelineEvent, TimelinePrompt } from '../schemas/timeline';
 
@@ -132,6 +132,24 @@ describe('chapterLayout', () => {
     expect(chaptersAt(spans, day('2012-07-01')).map(c => c.uid)).toEqual(['chi', 'jamie', 'run']);
     expect(chaptersAt(spans, day('2006-01-01'))).toEqual([]);
     expect(chaptersDuring(spans, day('2014-01-01'), day('2014-12-31')).map(c => c.uid)).toEqual(['chi', 'jamie']);
+  });
+
+  it('chaptersInMoment lists what was under way during a moment given as fuzzy dates', () => {
+    const s = life();
+    const spans = chapterSpans(s.doc, s.bounds);
+    const on = (d: string) => ({ earliest: d, latest: d });
+    const uids = (when?: FuzzyDate, until?: FuzzyDate) => chaptersInMoment(spans, when, until).map(c => c.uid);
+    // One day.
+    expect(uids(on('2013-10-13'))).toEqual(['chi', 'jamie']);
+    // A moment that runs on reaches a chapter its first day misses.
+    expect(uids(on('2012-03-01'))).toEqual(['chi', 'jamie']);
+    expect(uids(on('2012-03-01'), on('2012-08-01'))).toEqual(['chi', 'jamie', 'run']);
+    // A side the date leaves open falls back to the other.
+    expect(uids({ earliest: '2012-08-01' })).toEqual(['chi', 'jamie', 'run']);
+    expect(uids({ latest: '2006-01-01' })).toEqual([]);
+    // Undated: nothing to say.
+    expect(uids(undefined)).toEqual([]);
+    expect(uids({})).toEqual([]);
   });
 });
 
