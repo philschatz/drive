@@ -310,6 +310,12 @@ export const deepAssign = realDeepAssign;
 export const richText: (d: any, path: (string | number)[], ops: RichTextOp[]) => void =
   () => { throw new Error('richText must be passed as an updateDoc argument'); };
 
+/** Worker-substituted ImmutableString maker (see the real worker-api). The mock
+ * swaps it in updateDoc for one that stores `{ val }` — the shape a real
+ * ImmutableString has by the time a query result reaches the main thread. */
+export const immutableString: (s: string) => unknown =
+  () => { throw new Error('immutableString must be passed as an updateDoc argument'); };
+
 export function subscribeQuery(
   docId: string,
   filter: string,
@@ -334,6 +340,7 @@ export function updateDoc(
   // is substituted with the docId-bound spans emulation (like the worker does).
   const bound = args.map(a => a === richText
     ? (_d: Doc, path: (string | number)[], ops: RichTextOp[]) => applyOpsToField(docId, path, ops)
+    : a === immutableString ? (s: string) => ({ val: s })
     : a);
   const before = versionOf(docId);
   fn(doc, ...bound);

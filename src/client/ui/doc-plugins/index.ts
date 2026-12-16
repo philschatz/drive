@@ -15,6 +15,7 @@ import { countersPlugin } from './counters/plugin';
 import { sentencesPlugin } from './sentences/plugin';
 import { kitchenPlugin } from './kitchen/plugin';
 import { timelinePlugin } from './timeline/plugin';
+import { lsatPlugin } from './lsat/plugin';
 
 export type { DocTypePlugin, DocViewProps } from './types';
 
@@ -26,6 +27,7 @@ export const DOC_PLUGINS: DocTypePlugin[] = [
   sentencesPlugin,
   kitchenPlugin,
   timelinePlugin,
+  lsatPlugin,
 ];
 
 /** Look up the plugin for a document `@type`; undefined for unknown/missing types

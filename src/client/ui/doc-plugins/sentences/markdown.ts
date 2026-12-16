@@ -14,10 +14,11 @@ export { spansToMarkdown };
 
 // ── Markdown → Spans ─────────────────────────────────────────────────────────
 
-interface ParsedRun { text: string; marks: Record<string, unknown> | null; }
+export interface ParsedRun { text: string; marks: Record<string, unknown> | null; }
 
-/** Minimal inline parser: `**strong**`, `*em*` / `_em_`, `[text](href)`, `\x`. */
-function parseInline(src: string, inherited: Record<string, unknown> = {}): ParsedRun[] {
+/** Minimal inline parser: `**strong**`, `*em*` / `_em_`, `[text](href)`, `\x`.
+ * Exported for read-only text that carries the same marks (lsat/LsatText). */
+export function parseInline(src: string, inherited: Record<string, unknown> = {}): ParsedRun[] {
   const runs: ParsedRun[] = [];
   let buf = '';
   const flush = () => {

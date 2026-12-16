@@ -53,6 +53,18 @@ export type { BackupTier, BackupPayload, BackupResult };
 export const richText: (d: any, path: (string | number)[], ops: RichTextOp[]) => void =
   () => { throw new Error('richText runs inside the worker — pass it as an updateDoc argument'); };
 
+/**
+ * Worker-substituted like `richText`: pass this ref as an updateDoc arg and the
+ * callback receives a function that stores a string as an Automerge
+ * ImmutableString — one scalar instead of a collaborative text, for strings
+ * written once and never edited in place (an Lsat bank's text). A reader
+ * gets it back as `{ val }`.
+ *
+ *   updateDoc(docId, (d, wrap, key, s) => { d.thumbs[key] = wrap(s); }, immutableString, key, s);
+ */
+export const immutableString: (s: string) => unknown =
+  () => { throw new Error('immutableString runs inside the worker — pass it as an updateDoc argument'); };
+
 // ── Doc list (the worker's IDB doc-id list is the single source of truth) ─────
 
 export interface DocEntry {
@@ -198,7 +210,7 @@ export async function resetKeyhive(): Promise<void> {
 
 // Functions that the worker provides its own copy of. Callers pass the real ref;
 // updateDoc detects it by identity and sends a marker the worker substitutes.
-const WORKER_FNS = new Map<unknown, string>([[deepAssign, 'deepAssign'], [richText, 'richText']]);
+const WORKER_FNS = new Map<unknown, string>([[deepAssign, 'deepAssign'], [richText, 'richText'], [immutableString, 'immutableString']]);
 
 // ── Worker setup ────────────────────────────────────────────────────────────
 

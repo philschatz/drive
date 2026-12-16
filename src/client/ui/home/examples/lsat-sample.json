@@ -1,0 +1,303 @@
+{
+  "@type": "Lsat",
+  "name": "LSAT practice (sample)",
+  "bank": { "version": "sample-1", "title": "Seven sample questions", "secondsPerQuestion": 85 },
+  "skills": {
+    "flaw": {
+      "axis": "task",
+      "section": "Logical Reasoning",
+      "name": "Find the flaw",
+      "order": 1,
+      "share": 0.14,
+      "description": "The argument goes wrong somewhere, and the question asks you to say where. The answer describes the mistake in general terms; it does not fix it.",
+      "looksLike": "\"The reasoning is flawed because…\", \"…is most open to criticism on the grounds that…\", \"Which of these best describes the error?\"",
+      "method": "Find the conclusion, then the evidence. Say in your own words why the evidence could be true and the conclusion still false, **before** you read the choices. Then look for the choice that says the same thing.",
+      "example": "well/1"
+    },
+    "assumption": {
+      "axis": "task",
+      "section": "Logical Reasoning",
+      "name": "Find the assumption",
+      "order": 2,
+      "share": 0.15,
+      "description": "The argument leaves a step unstated. The question asks for the claim the argument cannot do without.",
+      "looksLike": "\"The argument depends on assuming…\", \"…relies on which of these assumptions?\"",
+      "method": "Deny each candidate in turn. If the argument still stands with the choice denied, the argument did not need it. The right answer is the one whose denial makes the conclusion fall."
+    },
+    "weaken": {
+      "axis": "task",
+      "section": "Logical Reasoning",
+      "name": "Weaken the argument",
+      "order": 3,
+      "share": 0.09,
+      "description": "You are given a new fact and asked which one makes the conclusion less likely to follow from the evidence.",
+      "looksLike": "\"Which of these, if true, most weakens…\", \"…casts the most doubt on…\"",
+      "method": "Take every choice as true. The right one does not have to refute the conclusion; it has to open a gap between the evidence and the conclusion, most often by offering another explanation."
+    },
+    "cause": {
+      "axis": "pattern",
+      "section": "Logical Reasoning",
+      "name": "Cause or coincidence",
+      "order": 1,
+      "description": "Two things happen together, or one after the other, and the argument concludes that one produced the other. Ask what else could explain it: a third factor, the reverse direction, a group that was different from the start, or chance."
+    },
+    "conditional": {
+      "axis": "pattern",
+      "section": "Logical Reasoning",
+      "name": "If–then reasoning",
+      "order": 2,
+      "description": "A rule of the form *if A then B*. From A you may conclude B, and from not-B you may conclude not-A. From B you may conclude nothing about A, and from not-A nothing about B."
+    },
+    "sample": {
+      "axis": "pattern",
+      "section": "Logical Reasoning",
+      "name": "From a sample to the whole",
+      "order": 3,
+      "description": "A claim about a group rests on the part of it that was looked at. It holds only if that part is like the rest in the way that matters."
+    }
+  },
+  "traps": {
+    "beside-the-point": {
+      "name": "Beside the point",
+      "description": "Plausible, even true, and on the same subject, but it does not touch the step from the evidence to the conclusion."
+    },
+    "reversal": {
+      "name": "Runs the rule backwards",
+      "description": "Swaps the two halves of an if–then, or confuses what is required with what is enough."
+    },
+    "too-strong": {
+      "name": "Says too much",
+      "description": "Goes further than the argument needs or claims: *all* where *most* would do, *never* where *seldom* would do."
+    },
+    "opposite": {
+      "name": "Does the opposite",
+      "description": "Has the right subject and the wrong direction: it strengthens where you were asked to weaken."
+    },
+    "too-weak": {
+      "name": "Changes nothing",
+      "description": "Fits comfortably with the argument as it stands. A few exceptions, or a fact true of both sides, leaves the reasoning where it was."
+    },
+    "not-there": {
+      "name": "Describes another argument",
+      "description": "Names a real kind of mistake, but not one this argument makes."
+    }
+  },
+  "sets": {
+    "lamps": {
+      "section": "Logical Reasoning",
+      "kind": "argument",
+      "source": "sample",
+      "stimulus": "The town of Arlow put brighter street lamps along its riverside path last spring. Over the summer that followed, reports of bicycle theft along the path fell by a third. The lamps, then, are what drove the thieves away.",
+      "questions": {
+        "1": {
+          "n": 1,
+          "stem": "The reasoning above is most open to criticism because it",
+          "choices": [
+            "takes for granted that bicycle theft is the only crime the lamps were meant to prevent",
+            "overlooks the possibility that something else that changed over the same months accounts for the drop",
+            "treats what happened after the lamps went in as evidence that they were installed correctly",
+            "relies on thefts that were reported rather than on thefts that led to an arrest",
+            "concludes that the lamps will keep theft low in the summers to come"
+          ],
+          "answer": 1,
+          "rationales": [
+            "The argument says nothing about what the lamps were for, and does not need to.",
+            "Right. Theft fell after the lamps went in, and the argument jumps to the lamps as the cause. A new bicycle shed, a police patrol or a wet summer would explain the drop equally well.",
+            "The argument is about why theft fell, not about how well the lamps were fitted.",
+            "Reports are a fair measure of theft here. Nothing suggests arrests would tell a different story.",
+            "The conclusion is about last summer. The argument makes no forecast."
+          ],
+          "traps": ["beside-the-point", "", "not-there", "beside-the-point", "not-there"],
+          "skills": { "flaw": true, "cause": true },
+          "level": 1,
+          "role": "diagnostic"
+        }
+      }
+    },
+    "bakery": {
+      "section": "Logical Reasoning",
+      "kind": "argument",
+      "source": "sample",
+      "stimulus": "Every loaf sold at Henrik’s bakery before nine o’clock was baked that same morning. The rye loaf Odile bought at Henrik’s yesterday was baked that same morning. So Odile must have bought it before nine.",
+      "questions": {
+        "1": {
+          "n": 1,
+          "stem": "Which of these best describes the error in the reasoning?",
+          "choices": [
+            "It takes for granted that Henrik’s has rye loaves on sale before nine.",
+            "It draws a conclusion about every loaf from what is true of one loaf.",
+            "It overlooks that a loaf sold before nine might have been baked the day before.",
+            "It concludes that a loaf was sold before nine only because it shares a feature that all loaves sold before nine have.",
+            "It uses “that same morning” in two different senses."
+          ],
+          "answer": 3,
+          "rationales": [
+            "Whether rye is on sale early does not matter to the mistake. Even if it is, the conclusion does not follow.",
+            "The argument runs the other way: from a rule about every early loaf to a claim about one loaf.",
+            "The first sentence rules this out, and the argument is entitled to its premises.",
+            "Right. *Sold before nine* guarantees *baked that morning*. The argument reads the rule backwards: loaves sold at noon may be fresh too.",
+            "The phrase means the same thing both times."
+          ],
+          "traps": ["beside-the-point", "not-there", "reversal", "", "not-there"],
+          "skills": { "flaw": true, "conditional": true },
+          "level": 2
+        }
+      }
+    },
+    "survey": {
+      "section": "Logical Reasoning",
+      "kind": "argument",
+      "source": "sample",
+      "stimulus": "A survey posted to the subscribers of *Garden Quarterly* found that four in five of those who replied compost their kitchen waste. The magazine’s editor concludes that most of its subscribers compost.",
+      "questions": {
+        "1": {
+          "n": 1,
+          "stem": "The editor’s conclusion depends on assuming that",
+          "choices": [
+            "composting is more common among subscribers than among the public at large",
+            "at least four in five of all subscribers compost",
+            "subscribers who replied are not much more likely to compost than those who did not",
+            "every subscriber received the survey",
+            "subscribers who compost took it up because of articles in the magazine"
+          ],
+          "answer": 2,
+          "rationales": [
+            "The conclusion compares subscribers with nobody. It could be true whatever the public does.",
+            "The conclusion says *most*, which is anything over half. The argument does not need four in five.",
+            "Right. Deny it: if people who compost were far keener to reply, four in five of the replies could come from a small composting minority, and the conclusion falls.",
+            "A survey that missed a few subscribers could still be a fair picture of them.",
+            "Why they compost has no bearing on how many of them do."
+          ],
+          "traps": ["beside-the-point", "too-strong", "", "too-strong", "beside-the-point"],
+          "skills": { "assumption": true, "sample": true },
+          "level": 2,
+          "role": "diagnostic"
+        }
+      }
+    },
+    "footbridge": {
+      "section": "Logical Reasoning",
+      "kind": "argument",
+      "source": "sample",
+      "stimulus": "Tamsin: The council should not pay for the new footbridge. A footbridge is worth public money only if a large number of residents would use it daily, and the proposed site is a twenty-minute walk from the nearest houses.",
+      "questions": {
+        "1": {
+          "n": 1,
+          "stem": "Tamsin’s argument relies on which of these assumptions?",
+          "choices": [
+            "No footbridge the council has paid for before was used daily by a large number of residents.",
+            "A footbridge that a large number of residents use daily is always worth public money.",
+            "The council has no project more deserving of the money.",
+            "The residents who live nearest the site are against the bridge.",
+            "A bridge twenty minutes’ walk from the nearest houses would not be used daily by a large number of residents."
+          ],
+          "answer": 4,
+          "rationales": [
+            "Earlier bridges are not at issue. The rule is applied to this one.",
+            "This turns the rule around. Tamsin says heavy daily use is *required*, not that it is *enough*, and her argument works without the stronger claim.",
+            "Tamsin argues that this bridge fails a test, not that something else passes a better one.",
+            "The argument is about use, not opinion.",
+            "Right. The rule needs heavy daily use; the evidence is only a distance. Without the link between the two, the rule has nothing to bite on."
+          ],
+          "traps": ["beside-the-point", "reversal", "beside-the-point", "beside-the-point", ""],
+          "skills": { "assumption": true, "conditional": true },
+          "level": 2
+        }
+      }
+    },
+    "desks": {
+      "section": "Logical Reasoning",
+      "kind": "argument",
+      "source": "sample",
+      "stimulus": "Staff at a call centre who were given standing desks took fewer sick days over the next year than staff who kept ordinary desks. The centre’s manager concludes that standing desks improve health.",
+      "questions": {
+        "1": {
+          "n": 1,
+          "stem": "Which of these, if true, most weakens the manager’s conclusion?",
+          "choices": [
+            "The standing desks went to the staff who asked for one, and most who asked were keen runners or cyclists.",
+            "A standing desk costs about twice as much as an ordinary one.",
+            "Staff with standing desks reported less back pain at the end of the year than at the start.",
+            "Some of the staff who kept ordinary desks took no sick days at all.",
+            "The centre as a whole recorded fewer sick days that year than the year before."
+          ],
+          "answer": 0,
+          "rationales": [
+            "Right. The two groups differed before anyone stood up: the fitter staff chose the desks. Their health may explain both the choice and the few sick days.",
+            "Cost bears on whether to buy the desks, not on whether they improve health.",
+            "This supports the manager: it is a second sign that the desks help.",
+            "A few healthy people at ordinary desks is what anyone would expect. The comparison between the groups is untouched.",
+            "A fall across the whole centre says nothing about the difference between the two groups."
+          ],
+          "traps": ["", "beside-the-point", "opposite", "too-weak", "too-weak"],
+          "skills": { "weaken": true, "cause": true },
+          "level": 2,
+          "role": "diagnostic"
+        }
+      }
+    },
+    "museum": {
+      "section": "Logical Reasoning",
+      "kind": "argument",
+      "source": "sample",
+      "stimulus": "A museum replaced its paper tickets with tickets bought by phone. In the month after the change it sold more tickets than in the month before. The director concludes that visitors find phone tickets more convenient, and that the convenience is bringing more of them in.",
+      "questions": {
+        "1": {
+          "n": 1,
+          "stem": "Which of these, if true, casts the most doubt on the director’s reasoning?",
+          "choices": [
+            "A few visitors complained that they had come without a phone.",
+            "The month after the change was the month a long-advertised exhibition of dinosaur fossils opened.",
+            "Two other museums that moved to phone tickets also sold more tickets afterwards.",
+            "A phone ticket costs the museum less to issue than a paper one.",
+            "In both months, most visitors came at the weekend."
+          ],
+          "answer": 1,
+          "rationales": [
+            "A few complaints fit easily with most visitors finding the phone more convenient.",
+            "Right. Here is another reason for the rise, and a strong one. With it in view, the ticket change may have done nothing.",
+            "This supports the director: the same thing happened elsewhere.",
+            "The museum’s costs are not the visitors’ convenience.",
+            "Something true of both months cannot explain a difference between them."
+          ],
+          "traps": ["too-weak", "", "opposite", "beside-the-point", "too-weak"],
+          "skills": { "weaken": true, "cause": true },
+          "level": 1
+        }
+      }
+    },
+    "well": {
+      "section": "Logical Reasoning",
+      "kind": "argument",
+      "source": "sample",
+      "stimulus": "Nobody has ever shown that the old well on Market Street is unsafe to drink from. It follows that its water is safe.",
+      "questions": {
+        "1": {
+          "n": 1,
+          "stem": "The argument is flawed because it",
+          "choices": [
+            "attacks the people who doubt the water instead of their reasons",
+            "assumes that what is true of one well is true of every well",
+            "treats the lack of proof that the water is unsafe as proof that it is safe",
+            "uses “safe” in two different senses",
+            "rests on the opinion of people who are not experts"
+          ],
+          "answer": 2,
+          "rationales": [
+            "No one is attacked. The argument mentions no doubters at all.",
+            "Only one well is discussed.",
+            "Right. Perhaps nobody has tested it. *Not shown to be unsafe* and *shown to be safe* are different things, and the argument slides from the first to the second.",
+            "The word keeps one meaning throughout.",
+            "No opinion is cited, expert or otherwise."
+          ],
+          "traps": ["not-there", "not-there", "", "not-there", "not-there"],
+          "skills": { "flaw": true },
+          "level": 1,
+          "role": "example"
+        }
+      }
+    }
+  },
+  "attempts": {},
+  "flagged": {}
+}

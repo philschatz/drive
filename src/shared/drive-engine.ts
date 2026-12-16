@@ -1526,6 +1526,9 @@ export class EngineCore {
           // this bridges them to the engine's own Automerge module.
           richText: (d: any, path: (string | number)[], ops: RichTextOp[]) =>
             applyRichTextOps(this.Automerge, d, path, ops),
+          // A string stored as one scalar, with no per-character ops: for text
+          // written once and never edited in place (see schemas/lsat.ts).
+          immutableString: (s: string) => new this.Automerge.ImmutableString(s),
         };
         const argVals = (msg.args as any[]).map((a: any) =>
           a && typeof a === 'object' && '__workerFn__' in a ? workerFns[a.__workerFn__] : a
