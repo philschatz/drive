@@ -41,13 +41,18 @@ describe('Lsat changes, rebuilt as the worker rebuilds them', () => {
     expect(errors(doc)).toEqual([]);
 
     const q = doc.sets.f1.questions['1'];
-    for (const v of [doc.sets.f1.stimulus, q.stem, q.choices[0], q.rationales[4], doc.skills.flaw.description, doc.skills.flaw.method, doc.traps.reversal.description]) {
+    for (const v of [doc.sets.f1.stimulus, q.stem, q.choices[0].text, q.choices[4].rationale, doc.skills.flaw.description, doc.skills.flaw.method, doc.traps.reversal.description]) {
       expect(Automerge.isImmutableString(v)).toBe(true);
     }
     expect(doc.name).toBe('Mine');
     expect(plain(doc).bank).toEqual({ version: 'v1', title: 'Invented bank', secondsPerQuestion: 80, imported: minute(0) });
-    expect(q.traps).toEqual(file.sets.f1.questions['1'].traps);
-    expect(plain(doc).sets.w1.questions['1']).toMatchObject({ n: 1, answer: 1, skills: { weaken: true, cause: true }, level: 2, role: 'diagnostic' });
+    const marks = (choices: any[]) => choices.map(c => [c.trap ?? null, c.answer ?? null]);
+    expect(marks(plain(doc).sets.f1.questions['1'].choices)).toEqual(marks(file.sets.f1.questions['1'].choices));
+    expect(marks(plain(doc).sets.f1.questions['1'].choices)[1]).toEqual([null, true]);
+    expect(plain(doc).sets.w1.questions['1']).toMatchObject({ skills: { weaken: true, cause: true }, level: 2, role: 'diagnostic' });
+    expect(plain(doc).sets.w1.questions['1']).not.toHaveProperty('index');
+    expect(Object.values(plain(doc).sets.p1.questions).map((x: any) => x.index)).toEqual([0, 1, 2]);
+    expect(plain(doc).skills.cause.index).toBe(0);
     expect(plain(doc).skills.cause).not.toHaveProperty('share');
     expect(plain(doc).skills.flaw.example).toBe('ex/1');
 
@@ -59,21 +64,20 @@ describe('Lsat changes, rebuilt as the worker rebuilds them', () => {
 
   it('importBank accepts a file whose text is already wrapped, and one with the optional parts missing', () => {
     const file: any = posted(run(fresh(), changes.importBank, wrap, lsatDoc(), minute(0)));
-    delete file.sets.f1.questions['1'].rationales;
-    delete file.sets.f1.questions['1'].traps;
+    for (const c of file.sets.f1.questions['1'].choices) { delete c.rationale; delete c.trap; }
     delete file.sets.f1.kind;
     delete file.bank.secondsPerQuestion;
     const doc = run(fresh(), changes.importBank, wrap, file, minute(1));
     expect(errors(doc)).toEqual([]);
     expect(Automerge.isImmutableString(doc.sets.f2.questions['1'].stem)).toBe(true);
-    expect(plain(doc).sets.f1.questions['1']).not.toHaveProperty('rationales');
+    expect(plain(doc).sets.f1.questions['1'].choices.map((c: any) => Object.keys(c).sort())).toEqual([['text'], ['answer', 'text'], ['text'], ['text'], ['text']]);
     expect(plain(doc).bank).toEqual({ version: 'v1', title: 'Invented bank', imported: minute(1) });
   });
 
   it('importBank replaces the bank and keeps the log, which the new answer key re-scores', () => {
     let doc = run(fresh(), changes.importBank, wrap, lsatDoc(), minute(0));
-    doc = run(doc, changes.recordAttempt, 'a1', 'f1/1', 0, minute(1), 'practice', 41234.6);
-    doc = run(doc, changes.recordAttempt, 'a2', 'w1/1', 1, minute(2), 'practice', null);
+    doc = run(doc, changes.recordAttempt, wrap, 'a1', 'f1/1', 0, minute(1), 'practice', 41234.6);
+    doc = run(doc, changes.recordAttempt, wrap, 'a2', 'w1/1', 1, minute(2), 'practice', null);
     doc = run(doc, changes.flagQuestion, 'a1/1', minute(3), 'Two right answers.');
     const scored = (d: Automerge.Doc<any>) => {
       const view = posted(d);
@@ -98,28 +102,30 @@ describe('Lsat changes, rebuilt as the worker rebuilds them', () => {
     expect(plain(run(other, changes.importBank, wrap, lsatDoc(), minute(0)))).toEqual({ '@type': 'TaskList', name: 'Chores', tasks: {} });
   });
 
-  it('recordAttempt stores the choice, rounds the time, and never overwrites', () => {
+  it('recordAttempt stores the choice, its key and mode as ImmutableStrings, rounds the time, and never overwrites', () => {
     let doc = run(fresh(), changes.importBank, wrap, lsatDoc(), minute(0));
-    doc = run(doc, changes.recordAttempt, 'a1', 'f1/1', 3, minute(1), 'diagnostic', 41234.6);
-    doc = run(doc, changes.recordAttempt, 'a2', 'f2/1', 1, minute(2), 'review', null);
-    doc = run(doc, changes.recordAttempt, 'a1', 'f3/1', 0, minute(3), 'practice', 5);
-    expect(plain(doc).attempts).toEqual({
-      a1: { q: 'f1/1', choice: 3, at: minute(1), mode: 'diagnostic', ms: 41235 },
-      a2: { q: 'f2/1', choice: 1, at: minute(2), mode: 'review' },
+    doc = run(doc, changes.recordAttempt, wrap, 'a1', 'f1/1', 3, minute(1), 'diagnostic', 41234.6);
+    doc = run(doc, changes.recordAttempt, wrap, 'a2', 'f2/1', 1, minute(2), 'review', null);
+    doc = run(doc, changes.recordAttempt, wrap, 'a1', 'f3/1', 0, minute(3), 'practice', 5);
+    expect(posted(doc).attempts).toEqual({
+      a1: { q: { val: 'f1/1' }, choice: 3, at: minute(1), mode: { val: 'diagnostic' }, ms: 41235 },
+      a2: { q: { val: 'f2/1' }, choice: 1, at: minute(2), mode: { val: 'review' } },
     });
+    expect(Automerge.isImmutableString(doc.attempts.a1.q)).toBe(true);
+    expect(Automerge.isImmutableString(doc.attempts.a1.mode)).toBe(true);
     expect(errors(doc)).toEqual([]);
   });
 
   it('recordAttempt and flagQuestion mend a document that lost its log', () => {
     let doc = Automerge.from<any>({ '@type': 'Lsat', name: 'Bare' });
-    doc = run(doc, changes.recordAttempt, 'a1', 'f1/1', 0, minute(1), 'practice', null);
+    doc = run(doc, changes.recordAttempt, wrap, 'a1', 'f1/1', 0, minute(1), 'practice', null);
     doc = run(doc, changes.flagQuestion, 'f1/1', minute(2), '');
-    expect(plain(doc)).toMatchObject({ attempts: { a1: { q: 'f1/1' } }, flagged: { 'f1/1': { note: '' } } });
+    expect(posted(doc)).toMatchObject({ attempts: { a1: { q: { val: 'f1/1' } } }, flagged: { 'f1/1': { note: '' } } });
   });
 
   it('flagQuestion, clearFlag, resetProgress', () => {
     let doc = run(fresh(), changes.importBank, wrap, lsatDoc(), minute(0));
-    doc = run(doc, changes.recordAttempt, 'a1', 'f1/1', 0, minute(1), 'practice', null);
+    doc = run(doc, changes.recordAttempt, wrap, 'a1', 'f1/1', 0, minute(1), 'practice', null);
     doc = run(doc, changes.flagQuestion, 'f1/1', minute(2), 'Unclear.');
     doc = run(doc, changes.flagQuestion, 'f1/1', minute(3), 'B and D both work.');
     doc = run(doc, changes.flagQuestion, 'f2/1', minute(4), '');
@@ -161,8 +167,7 @@ describe('a bank the size of the real one', () => {
       set.stimulus = filler(id.startsWith('p') ? 2800 : 400, seed++);
       for (const q of Object.values(set.questions)) {
         q.stem = filler(90, seed++);
-        q.choices = q.choices.map(() => filler(120, seed++));
-        q.rationales = q.choices.map(() => filler(150, seed++));
+        q.choices = q.choices.map(c => ({ ...c, text: filler(120, seed++), rationale: filler(150, seed++) }));
       }
     }
     return file;
@@ -188,7 +193,10 @@ describe('a bank the size of the real one', () => {
     expect(validateMs).toBeLessThan(200);
 
     const before = Automerge.save(doc).length;
-    doc = run(doc, changes.recordAttempt, 'a1', 's0/1', 1, minute(1), 'practice', 60000);
-    expect(Automerge.save(doc).length - before).toBeLessThan(400);
+    doc = run(doc, changes.recordAttempt, wrap, 'a1', 's0/1', 1, minute(1), 'practice', 60000);
+    // Measured: 88 bytes for this first answer, about 20 for each after it.
+    // With the time as an ISO string and the key and mode as plain strings it
+    // was 147, and about 40 after.
+    expect(Automerge.save(doc).length - before).toBeLessThan(120);
   });
 });

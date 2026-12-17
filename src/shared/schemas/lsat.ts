@@ -15,15 +15,24 @@ import {
  *   Automerge ImmutableStrings: a bank is a few thousand strings nobody edits
  *   character by character, and as plain (collaborative) strings a
  *   400-question bank took 330 ms to load against 58 ms
- *   (src/shared/lsat/changes.test.ts builds that bank). They reach a
- *   reader as a string or, cloned across a thread, as `{ val }`: read every
- *   text field through `lsatText`.
- * - The LOG (`attempts`, `flagged`) grows by one small change per answer.
+ *   (src/shared/lsat/changes.test.ts builds that bank).
+ * - The LOG (`attempts`, `flagged`) grows by one small change per answer, and
+ *   stores no collaborative string either: an attempt's question key and mode
+ *   are ImmutableStrings and every time is a number, milliseconds since 1970,
+ *   UTC. Measured over 2,000 answers, that is 17.5 bytes an answer saved
+ *   against 38.8 with plain strings, and under half the load time. A number
+ *   rather than an Automerge timestamp (a Date), which costs the same: a
+ *   number comes through JSON unchanged.
  *
- * `choices`, `rationales` and `traps` are arrays although the rest is maps:
- * they are written once, never edited in place, and `answer` is an index into
- * them. An attempt stores the choice made, not whether it was right, so an
- * import that corrects an answer key re-scores the past.
+ * An ImmutableString reaches a reader as a string or, cloned across a thread,
+ * as `{ val }`: read every one through `lsatText`.
+ *
+ * A question's `choices` is an array although the rest is maps: it is written
+ * once, never edited in place, and an attempt names the choice made by its
+ * position. Each choice carries its own reason, its trap and whether it is the
+ * answer, so none of them can fall out of step with it. An attempt stores the
+ * choice made, not whether it was right, so an import that corrects an answer
+ * key re-scores the past.
  *
  * A document has no per-user state, so it is one learner's: share a bank by
  * importing it into each learner's own document.
@@ -40,8 +49,8 @@ export interface LsatSkill {
   /** The part of the test it belongs to, as shown: "Logical Reasoning". */
   section: string;
   name: string;
-  /** Position within its section and axis. */
-  order: number;
+  /** Position within its section and axis, from 0. */
+  index: number;
   /** How much of the real test asks for it, 0..1: weights what is practised first. */
   share?: number;
   description: LsatText;
@@ -58,17 +67,22 @@ export interface LsatTrap {
   description: LsatText;
 }
 
+export interface LsatChoice {
+  text: LsatText;
+  /** Why it is right or wrong. */
+  rationale?: LsatText;
+  /** The trap it sets: a key of the document's `traps`. */
+  trap?: string;
+  /** Present on the one right choice. */
+  answer?: true;
+}
+
 export interface LsatQuestion {
-  /** Position within its set, from 1. */
-  n: number;
+  /** Position within its set, from 0. Only a set of several questions gives one. */
+  index?: number;
   stem: LsatText;
-  choices: LsatText[];
-  /** Index into `choices`. */
-  answer: number;
-  /** Why each choice is right or wrong, aligned with `choices`. */
-  rationales?: LsatText[];
-  /** The trap each choice sets, aligned with `choices`: a key of the document's `traps`, or '' for none. */
-  traps?: string[];
+  /** Exactly one of them is the `answer`. */
+  choices: LsatChoice[];
   /** The skills it tests: keys of the document's `skills`. */
   skills: Record<string, true>;
   /** 1 (plain) to 3 (hard). */
@@ -89,21 +103,23 @@ export interface LsatSet {
 }
 
 export type LsatMode = 'diagnostic' | 'practice' | 'review';
+const MODES: LsatMode[] = ['diagnostic', 'practice', 'review'];
 
 export interface LsatAttempt {
   /** Which question: `<set>/<question>`. */
-  q: string;
-  /** Index of the choice picked. */
+  q: LsatText;
+  /** Position in `choices` of the choice picked. */
   choice: number;
-  /** When, UTC, ISO 8601. */
-  at: string;
+  /** When: milliseconds since 1970, UTC. */
+  at: number;
   /** How long the question was on screen, in milliseconds. */
   ms?: number;
-  mode: LsatMode;
+  mode: LsatMode | { val: LsatMode };
 }
 
 export interface LsatFlag {
-  at: string;
+  /** Milliseconds since 1970, UTC. */
+  at: number;
   note: string;
 }
 
@@ -112,8 +128,8 @@ export interface LsatBankInfo {
   /** The bank's own version, as its file states it. */
   version: string;
   title: string;
-  /** When it was imported, UTC: with `version`, tells a reader its copy of the bank is stale. */
-  imported?: string;
+  /** When it was imported, in milliseconds since 1970, UTC: with `version`, tells a reader its copy of the bank is stale. */
+  imported?: number;
   /** The pace of the real test, to show a learner's time against. */
   secondsPerQuestion?: number;
 }
@@ -140,7 +156,6 @@ export function lsatText(v: unknown): string {
 
 /** Ids are path segments (`skill/<id>` in the URL, `<set>/<question>` in the log), so no slash. */
 export const LSAT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-const UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
 
 export function questionKey(setId: string, questionId: string): string {
   return `${setId}/${questionId}`;
@@ -154,12 +169,13 @@ export function questionAt(doc: Pick<LsatDocument, 'sets'>, key: string): LsatQu
 }
 
 const text = (opts?: { optional?: boolean }) => union([str(), obj({ val: str() })], opts);
+const time = (opts?: { optional?: boolean }) => num({ min: 0, integer: true, ...opts });
 
 const skillSchema = obj({
   axis: str({ enum: ['task', 'pattern'] }),
   section: str(),
   name: str(),
-  order: num(),
+  index: num({ min: 0, integer: true }),
   share: num({ min: 0, max: 1, optional: true }),
   description: text(),
   looksLike: text({ optional: true }),
@@ -167,13 +183,17 @@ const skillSchema = obj({
   example: str({ optional: true }),
 });
 
+const choiceSchema = obj({
+  text: text(),
+  rationale: text({ optional: true }),
+  trap: str({ optional: true }),
+  answer: bool({ literal: true, optional: true }),
+});
+
 const questionSchema = obj({
-  n: num({ min: 1, integer: true }),
+  index: num({ min: 0, integer: true, optional: true }),
   stem: text(),
-  choices: arr(text()),
-  answer: num({ min: 0, integer: true }),
-  rationales: arr(text(), { optional: true }),
-  traps: arr(str(), { optional: true }),
+  choices: arr(choiceSchema),
   skills: record(bool({ literal: true }), { keyPattern: LSAT_ID_RE }),
   level: num({ min: 1, max: 3, integer: true, optional: true }),
   role: str({ enum: ['example', 'diagnostic'], optional: true }),
@@ -193,29 +213,29 @@ export const lsatDocumentSchema = obj({
   bank: obj({
     version: str(),
     title: str(),
-    imported: str({ pattern: UTC_RE, optional: true }),
+    imported: time({ optional: true }),
     secondsPerQuestion: num({ min: 1, optional: true }),
   }),
   skills: record(skillSchema, { keyPattern: LSAT_ID_RE }),
   traps: record(obj({ name: str(), description: text() }), { keyPattern: LSAT_ID_RE }),
   sets: record(setSchema, { keyPattern: LSAT_ID_RE }),
   attempts: record(obj({
-    q: str(),
+    q: text(),
     choice: num({ min: 0, integer: true }),
-    at: str({ pattern: UTC_RE }),
+    at: time(),
     ms: num({ min: 0, optional: true }),
-    mode: str({ enum: ['diagnostic', 'practice', 'review'] }),
+    mode: union([str({ enum: MODES }), obj({ val: str({ enum: MODES }) })]),
   })),
-  flagged: record(obj({ at: str({ pattern: UTC_RE }), note: str() })),
+  flagged: record(obj({ at: time(), note: str() })),
 });
 
 const isMap = (v: unknown): v is Record<string, any> => !!v && typeof v === 'object' && !Array.isArray(v);
 
 /**
- * What the shape cannot say: an answer that is one of the choices, reasons and
- * traps that line up with them, skills and traps that exist. A log entry about
- * a question the bank no longer has is only a warning — an import may drop a
- * question, and the entry is then ignored rather than wrong.
+ * What the shape cannot say: one choice that is the answer, a position for
+ * each question of a set that has several, skills and traps that exist. A log
+ * entry about a question the bank no longer has is only a warning — an import
+ * may drop a question, and the entry is then ignored rather than wrong.
  */
 export function checkLsatDependencies(doc: any, errors: ValidationError[]): void {
   const skills = isMap(doc?.skills) ? doc.skills : {};
@@ -225,24 +245,18 @@ export function checkLsatDependencies(doc: any, errors: ValidationError[]): void
 
   for (const [setId, set] of Object.entries(sets)) {
     if (!isMap(set) || !isMap(set.questions)) continue;
+    const several = Object.keys(set.questions).length > 1;
     for (const [qId, q] of Object.entries(set.questions as Record<string, any>)) {
       if (!isMap(q)) continue;
       const p = ['sets', setId, 'questions', qId];
-      const count = Array.isArray(q.choices) ? q.choices.length : 0;
-      if (count < 2) dep([...p, 'choices'], 'a question needs at least two choices');
-      if (Number.isInteger(q.answer) && q.answer >= count) {
-        dep([...p, 'answer'], `answer ${q.answer} is not one of the ${count} choices`);
-      }
-      for (const field of ['rationales', 'traps'] as const) {
-        if (Array.isArray(q[field]) && q[field].length !== count) {
-          dep([...p, field], `${q[field].length} ${field} for ${count} choices`);
-        }
-      }
-      if (Array.isArray(q.traps)) {
-        q.traps.forEach((trap: unknown, i: number) => {
-          if (typeof trap === 'string' && trap !== '' && !(trap in traps)) dep([...p, 'traps', i], `no trap "${trap}"`);
-        });
-      }
+      if (several && q.index === undefined) dep([...p, 'index'], 'a set of several questions gives each an index');
+      const choices: unknown[] = Array.isArray(q.choices) ? q.choices : [];
+      if (choices.length < 2) dep([...p, 'choices'], 'a question needs at least two choices');
+      const answers = choices.filter(c => isMap(c) && c.answer === true).length;
+      if (answers !== 1) dep([...p, 'choices'], answers === 0 ? 'no choice is the answer' : `${answers} choices are the answer`);
+      choices.forEach((c, i) => {
+        if (isMap(c) && typeof c.trap === 'string' && !(c.trap in traps)) dep([...p, 'choices', i, 'trap'], `no trap "${c.trap}"`);
+      });
       const tested = isMap(q.skills) ? Object.keys(q.skills) : [];
       if (tested.length === 0) dep([...p, 'skills'], 'a question tests at least one skill');
       for (const skill of tested) {
@@ -259,15 +273,13 @@ export function checkLsatDependencies(doc: any, errors: ValidationError[]): void
 
   const attempts = isMap(doc?.attempts) ? doc.attempts : {};
   for (const [id, attempt] of Object.entries(attempts)) {
-    if (!isMap(attempt) || typeof attempt.q !== 'string') continue;
-    const q = questionAt(doc, attempt.q);
+    const key = isMap(attempt) ? lsatText(attempt.q) : '';
+    if (!key || !isMap(attempt)) continue;
+    const q = questionAt(doc, key);
     if (!q) {
-      errors.push({ path: ['attempts', id, 'q'], message: `no question "${attempt.q}" in the bank`, kind: 'warning' });
+      errors.push({ path: ['attempts', id, 'q'], message: `no question "${key}" in the bank`, kind: 'warning' });
     } else if (Number.isInteger(attempt.choice) && Array.isArray(q.choices) && attempt.choice >= q.choices.length) {
       dep(['attempts', id, 'choice'], `choice ${attempt.choice} is not one of the ${q.choices.length} choices`);
-    }
-    if (typeof attempt.at === 'string' && UTC_RE.test(attempt.at) && Number.isNaN(Date.parse(attempt.at))) {
-      dep(['attempts', id, 'at'], `"${attempt.at}" is not a real time`);
     }
   }
 

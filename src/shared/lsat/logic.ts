@@ -28,7 +28,8 @@ export interface Skill {
   axis: 'task' | 'pattern';
   section: string;
   name: string;
-  order: number;
+  /** Position within its section and axis. */
+  index: number;
   /** Share of the real test, 0..1; null when the bank does not say. */
   share: number | null;
   description: string;
@@ -44,18 +45,24 @@ export interface Trap {
   description: string;
 }
 
+export interface Choice {
+  text: string;
+  /** '' where the bank gives no reason. */
+  rationale: string;
+  /** A trap id; '' where the choice sets none. */
+  trap: string;
+}
+
 export interface Question {
   /** `<set>/<question>`: how the log names it. */
   key: string;
   set: string;
-  n: number;
+  /** Position within its set; 0 when the bank gives none (a set of one question). */
+  index: number;
   stem: string;
-  choices: string[];
+  choices: Choice[];
+  /** Position in `choices` of the right one. */
   answer: number;
-  /** Aligned with `choices`; '' where the bank gives no reason. */
-  rationales: string[];
-  /** Aligned with `choices`; '' where the choice sets no trap. */
-  traps: string[];
   skills: string[];
   /** 1 (plain) to 3 (hard); 2 when the bank does not say. */
   level: number;
@@ -76,7 +83,7 @@ export interface Bank {
   version: string;
   title: string;
   secondsPerQuestion: number | null;
-  /** Every skill: by section as first met, tasks before patterns, then `order`. */
+  /** Every skill: by section as first met, tasks before patterns, then `index`. */
   skills: Skill[];
   skill: Record<string, Skill>;
   traps: Trap[];
@@ -116,26 +123,27 @@ export function readBank(doc: Partial<Pick<LsatDocument, 'bank' | 'skills' | 'tr
     if (!isMap(s) || !isMap(s.questions)) continue;
     const questions: Question[] = [];
     for (const [qId, q] of Object.entries(s.questions as Record<string, any>)) {
-      if (!isMap(q) || !Array.isArray(q.choices) || q.choices.length < 2) continue;
-      if (!Number.isInteger(q.answer) || q.answer < 0 || q.answer >= q.choices.length) continue;
-      const aligned = (list: unknown, read: (v: unknown) => string) =>
-        q.choices.map((_: unknown, i: number) => (Array.isArray(list) ? read(list[i]) : ''));
+      if (!isMap(q) || !Array.isArray(q.choices) || q.choices.length < 2 || !q.choices.every(isMap)) continue;
+      const flagged = q.choices.flatMap((c: any, i: number) => (c.answer === true ? [i] : []));
+      if (flagged.length !== 1) continue;
       questions.push({
         key: questionKey(setId, qId),
         set: setId,
-        n: typeof q.n === 'number' ? q.n : questions.length + 1,
+        index: typeof q.index === 'number' ? q.index : 0,
         stem: lsatText(q.stem),
-        choices: q.choices.map(lsatText),
-        answer: q.answer,
-        rationales: aligned(q.rationales, lsatText),
-        traps: aligned(q.traps, v => (typeof v === 'string' ? v : '')),
+        choices: q.choices.map((c: any) => ({
+          text: lsatText(c.text),
+          rationale: lsatText(c.rationale),
+          trap: typeof c.trap === 'string' ? c.trap : '',
+        })),
+        answer: flagged[0],
         skills: isMap(q.skills) ? Object.keys(q.skills).sort(byText) : [],
         level: q.level === 1 || q.level === 3 ? q.level : 2,
         role: q.role === 'example' || q.role === 'diagnostic' ? q.role : null,
       });
     }
     if (questions.length === 0) continue;
-    questions.sort((a, b) => a.n - b.n || byText(a.key, b.key));
+    questions.sort((a, b) => a.index - b.index || byText(a.key, b.key));
     bank.sets[setId] = {
       id: setId,
       section: typeof s.section === 'string' ? s.section : '',
@@ -155,7 +163,7 @@ export function readBank(doc: Partial<Pick<LsatDocument, 'bank' | 'skills' | 'tr
       axis: k.axis === 'pattern' ? 'pattern' : 'task',
       section: typeof k.section === 'string' ? k.section : '',
       name: typeof k.name === 'string' ? k.name : id,
-      order: typeof k.order === 'number' ? k.order : 0,
+      index: typeof k.index === 'number' ? k.index : 0,
       share: typeof k.share === 'number' ? k.share : null,
       description: lsatText(k.description),
       looksLike: lsatText(k.looksLike),
@@ -163,16 +171,16 @@ export function readBank(doc: Partial<Pick<LsatDocument, 'bank' | 'skills' | 'tr
       example: typeof k.example === 'string' && bank.question[k.example] ? k.example : null,
     };
   }
-  // Sections in the order of their first task (by `order`), so the bank decides which comes first.
+  // Sections in the order of their first task (by `index`), so the bank decides which comes first.
   const all = Object.values(bank.skill);
   const first = new Map<string, number>();
-  for (const k of [...all].sort((a, b) => a.order - b.order || byText(a.id, b.id))) {
+  for (const k of [...all].sort((a, b) => a.index - b.index || byText(a.id, b.id))) {
     if (!first.has(k.section)) first.set(k.section, first.size);
   }
   bank.skills = all.sort((a, b) =>
     first.get(a.section)! - first.get(b.section)!
     || (a.axis === b.axis ? 0 : a.axis === 'task' ? -1 : 1)
-    || a.order - b.order
+    || a.index - b.index
     || byText(a.id, b.id));
   return bank;
 }
@@ -196,7 +204,8 @@ export interface Answer {
   id: string;
   q: string;
   choice: number;
-  at: string;
+  /** Milliseconds since 1970, UTC. */
+  at: number;
   ms: number | null;
   mode: LsatMode;
   correct: boolean;
@@ -223,19 +232,21 @@ export function readProgress(
 
   const log: Answer[] = [];
   for (const [id, a] of Object.entries(isMap(attempts) ? attempts : {})) {
-    if (!isMap(a) || typeof a.q !== 'string' || typeof a.at !== 'string') continue;
-    const q = bank.question[a.q];
-    if (!q || flags[a.q] || q.role === 'example') continue;
+    if (!isMap(a) || typeof a.at !== 'number') continue;
+    const key = lsatText(a.q);
+    const q = bank.question[key];
+    if (!q || flags[key] || q.role === 'example') continue;
     if (!Number.isInteger(a.choice) || a.choice < 0 || a.choice >= q.choices.length) continue;
+    const mode = lsatText(a.mode);
     log.push({
-      id, q: a.q, choice: a.choice, at: a.at,
+      id, q: key, choice: a.choice, at: a.at,
       ms: typeof a.ms === 'number' ? a.ms : null,
-      mode: a.mode === 'diagnostic' || a.mode === 'review' ? a.mode : 'practice',
+      mode: mode === 'diagnostic' || mode === 'review' ? mode : 'practice',
       correct: a.choice === q.answer,
       repeat: false,
     });
   }
-  log.sort((a, b) => byText(a.at, b.at) || byText(a.id, b.id));
+  log.sort((a, b) => a.at - b.at || byText(a.id, b.id));
 
   const byQuestion: Record<string, Answer[]> = {};
   for (const a of log) {
@@ -345,11 +356,11 @@ export function trapStats(p: Progress): TrapStat[] {
   for (const a of p.log) {
     const q = p.bank.question[a.q];
     const met: Record<string, true> = {};
-    for (const id of q.traps) if (id && p.bank.trap[id]) met[id] = true;
+    for (const { trap: id } of q.choices) if (id && p.bank.trap[id]) met[id] = true;
     for (const id of Object.keys(met)) {
       const s = stats[id] ?? (stats[id] = { trap: p.bank.trap[id], met: 0, fell: 0 });
       s.met++;
-      if (!a.correct && q.traps[a.choice] === id) s.fell++;
+      if (!a.correct && q.choices[a.choice].trap === id) s.fell++;
     }
   }
   return Object.values(stats).sort((a, b) => b.fell - a.fell || b.met - a.met || byText(a.trap.id, b.trap.id));
@@ -513,7 +524,7 @@ export function nextQuestion(p: Progress, opts: NextOptions): NextQuestion | nul
     return { key: fits[Math.floor(random() * fits.length)], skill, why: 'new' };
   }
   const latest = (key: string) => p.byQuestion[key][p.byQuestion[key].length - 1];
-  const oldestFirst = (a: string, b: string) => byText(latest(a).at, latest(b).at) || byText(a, b);
+  const oldestFirst = (a: string, b: string) => latest(a).at - latest(b).at || byText(a, b);
   const missed = pool.filter(key => !latest(key).correct).sort(oldestFirst);
   if (missed.length > 0) return { key: missed[0], skill, why: 'retry' };
   return { key: [...pool].sort(oldestFirst)[0], skill, why: 'again' };
@@ -528,14 +539,15 @@ export function reviewQueue(p: Progress): { key: string; last: Answer }[] {
     const last = answers[answers.length - 1];
     if (!last.correct) queue.push({ key, last });
   }
-  return queue.sort((a, b) => byText(a.last.at, b.last.at) || byText(a.key, b.key));
+  return queue.sort((a, b) => a.last.at - b.last.at || byText(a.key, b.key));
 }
 
 /**
- * An id for a new log entry that sorts by time: the time to the millisecond,
- * then a few characters to keep two devices answering in the same millisecond
- * apart. `salt` is anything random-ish the caller has.
+ * An id for a new log entry that sorts by time: the time to the millisecond
+ * (`at`, milliseconds since 1970), then a few characters to keep two devices
+ * answering in the same millisecond apart. `salt` is anything random-ish the
+ * caller has.
  */
-export function attemptId(at: string, salt: string): string {
-  return `${at.replace(/[^0-9TZ]/g, '')}-${salt.replace(/[^A-Za-z0-9]/g, '').slice(0, 6) || '0'}`;
+export function attemptId(at: number, salt: string): string {
+  return `${new Date(at).toISOString().replace(/[^0-9TZ]/g, '')}-${salt.replace(/[^A-Za-z0-9]/g, '').slice(0, 6) || '0'}`;
 }

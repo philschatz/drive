@@ -1,11 +1,11 @@
 import { parseBankFile } from './bank-file';
-import { lsatDoc, attempts } from '../../../tests/support/lsat-bank';
+import { lsatDoc, attempts, minute } from '../../../tests/support/lsat-bank';
 
 describe('parseBankFile', () => {
   it('takes the bank half of an Lsat document and leaves its log behind', () => {
     const doc = lsatDoc();
     doc.attempts = attempts([['f1/1', 0]]);
-    doc.flagged = { 'f2/1': { at: '2026-12-16T09:00:00.000Z', note: '' } };
+    doc.flagged = { 'f2/1': { at: minute(0), note: '' } };
     const result = parseBankFile(JSON.stringify(doc));
     expect(result).toMatchObject({ ok: true, title: 'Invented bank', questions: 11 });
     if (!result.ok) throw new Error('unreachable');
@@ -23,9 +23,9 @@ describe('parseBankFile', () => {
 
   it('refuses a bank that does not validate, naming the first few problems', () => {
     const doc: any = lsatDoc();
-    doc.sets.f1.questions['1'].answer = 9;
+    doc.sets.f1.questions['1'].choices[3].answer = true;
     expect(parseBankFile(JSON.stringify(doc))).toEqual({
-      ok: false, problems: ['sets.f1.questions.1.answer: answer 9 is not one of the 5 choices'],
+      ok: false, problems: ['sets.f1.questions.1.choices: 2 choices are the answer'],
     });
     for (const id of Object.keys(doc.sets)) delete doc.sets[id].stimulus;
     delete doc.bank;

@@ -56,10 +56,10 @@ export function QuestionView({ bank, question, selected = null, given = null, re
             <>
               <span className="font-semibold w-5 shrink-0">{letter(i)}</span>
               <span className="flex-1">
-                <Inline text={choice} />
-                {reveal && question.rationales[i] && (
+                <Inline text={choice.text} />
+                {reveal && choice.rationale && (
                   <span className="block mt-1 text-muted-foreground" data-testid={`rationale-${i}`}>
-                    <Inline text={question.rationales[i]} />
+                    <Inline text={choice.rationale} />
                   </span>
                 )}
               </span>
@@ -123,7 +123,7 @@ export function QuestionTurn({
   };
 
   const correct = given?.choice === question.answer;
-  const trap = given && !correct ? bank.trap[question.traps[given.choice]] : undefined;
+  const trap = given && !correct ? bank.trap[question.choices[given.choice].trap] : undefined;
   const skills = question.skills.map(id => bank.skill[id]).filter(Boolean);
 
   return (

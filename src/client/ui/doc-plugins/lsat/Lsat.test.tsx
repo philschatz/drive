@@ -83,10 +83,10 @@ describe('Lsat container', () => {
     const doc = stored();
     expect(doc.name).toBe('Mine');
     expect(doc.bank).toMatchObject({ version: 'v1', title: 'Invented bank' });
-    expect(doc.bank.imported).toMatch(/^\d{4}-\d\d-\d\dT/);
+    expect(doc.bank.imported).toEqual(expect.any(Number));
     // What the worker stores as an ImmutableString reaches a reader as { val }.
     expect(doc.sets.f1.stimulus).toEqual({ val: lsatText(lsatDoc().sets.f1.stimulus) });
-    expect(doc.sets.f1.questions['1'].choices[0]).toEqual({ val: 'Choice A' });
+    expect(doc.sets.f1.questions['1'].choices[0].text).toEqual({ val: 'Choice A' });
     expect($$('skill-row')).toHaveLength(5);
 
     tab('practice');
@@ -123,10 +123,10 @@ describe('Lsat container', () => {
     mock.__setDoc(DOC, createLsatDoc('Mine'));
     await renderLsat();
     const bad: any = lsatDoc();
-    bad.sets.f1.questions['1'].answer = 9;
+    bad.sets.f1.questions['1'].choices[3].answer = true;
     chooseFile(bad);
     await waitFor(() => expect($('import-problems')).toBeTruthy());
-    expect($('import-problems')!.textContent).toContain('answer 9 is not one of the 5 choices');
+    expect($('import-problems')!.textContent).toContain('2 choices are the answer');
     expect(stored().sets).toEqual({});
   });
 
@@ -160,8 +160,9 @@ describe('Lsat container', () => {
     const log = Object.entries(stored().attempts);
     expect(log).toHaveLength(1);
     expect(log[0][0]).toMatch(/^\d{8}T\d{9}Z-[a-z0-9]+$/);
-    expect(log[0][1]).toMatchObject({ q: key, choice: RIGHT, mode: 'practice' });
-    expect(log[0][1].at).toMatch(/Z$/);
+    // The key and mode are stored as ImmutableStrings, which reach a reader as { val }.
+    expect(log[0][1]).toMatchObject({ q: { val: key }, choice: RIGHT, mode: { val: 'practice' } });
+    expect(log[0][1].at).toEqual(expect.any(Number));
     expect(typeof log[0][1].ms).toBe('number');
     expect(log[0][1]).not.toHaveProperty('correct');
 
@@ -222,7 +223,7 @@ describe('Lsat container', () => {
       expect($('feedback')).toBeNull();
       if (i < 3) expect(document.querySelector('[data-testid^="rationale-"]')).toBeNull();
     }
-    expect(Object.values(stored().attempts).map(a => [a.q, a.choice, a.mode])).toEqual(plan.map((q, i) => [q, given[i], 'diagnostic']));
+    expect(Object.values(stored().attempts).map(a => [lsatText(a.q), a.choice, lsatText(a.mode)])).toEqual(plan.map((q, i) => [q, given[i], 'diagnostic']));
 
     expect($('diagnostic-score')!.textContent).toBe('You got 3 of 4.');
     expect($$('diagnostic-row').map(r => [r.getAttribute('data-key'), r.getAttribute('data-correct')]))
@@ -280,7 +281,7 @@ describe('Lsat container', () => {
     tab('review');
     expect(shownKey()).toBe('f1/1');
     answerWith(RIGHT);
-    expect(Object.values(stored().attempts).pop()).toMatchObject({ q: 'f1/1', mode: 'review' });
+    expect(Object.values(stored().attempts).pop()).toMatchObject({ q: { val: 'f1/1' }, mode: { val: 'review' } });
     click('next');
     expect(shownKey()).toBe('a1/1');
     answerWith(WRONG);

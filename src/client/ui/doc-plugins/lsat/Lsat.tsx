@@ -34,8 +34,6 @@ const LOG_QUERY =
 const BANK_QUERY =
   '{ bank: (.bank // {}), skills: (.skills // {}), traps: (.traps // {}), sets: (.sets // {}) }';
 
-const nowIso = () => new Date().toISOString();
-
 function readText(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -122,8 +120,8 @@ export function Lsat({ docId, skillId, readOnly }: {
 
   const answer = useCallback((mode: LsatMode) => (key: string, choice: number, ms: number) => {
     if (!canEditRef.current || !docId) return;
-    const at = nowIso();
-    updateDoc(docId, recordAttempt, attemptId(at, Math.random().toString(36).slice(2)), key, choice, at, mode, ms);
+    const at = Date.now();
+    updateDoc(docId, recordAttempt, immutableString, attemptId(at, Math.random().toString(36).slice(2)), key, choice, at, mode, ms);
   }, [docId]);
   const answerPractice = useMemo(() => answer('practice'), [answer]);
   const answerDiagnostic = useMemo(() => answer('diagnostic'), [answer]);
@@ -131,7 +129,7 @@ export function Lsat({ docId, skillId, readOnly }: {
 
   const flag = useCallback((key: string, note: string) => {
     if (!canEditRef.current || !docId) return;
-    updateDoc(docId, flagQuestion, key, nowIso(), note);
+    updateDoc(docId, flagQuestion, key, Date.now(), note);
   }, [docId]);
 
   const onFile = async (e: Event) => {
@@ -151,7 +149,7 @@ export function Lsat({ docId, skillId, readOnly }: {
       });
       if (!ok) return;
     }
-    await updateDoc(docId, importBank, immutableString, result.file, nowIso());
+    await updateDoc(docId, importBank, immutableString, result.file, Date.now());
   };
 
   const reset = async () => {

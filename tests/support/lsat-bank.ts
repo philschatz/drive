@@ -2,11 +2,12 @@
  * An invented question bank for the Lsat tests (schema, logic, change
  * functions, views): small and regular, so a test can say what it expects by
  * arithmetic. Every question has five choices, B is right unless a spec says
- * otherwise, and the wrong choices alternate between the bank's two traps.
+ * otherwise, and the wrong choices alternate between the bank's two traps. A
+ * set of one question gives it no `index`, as a bank file would not.
  */
 import {
   createLsatDoc,
-  type LsatAttempt, type LsatDocument, type LsatMode, type LsatQuestion, type LsatSet,
+  type LsatAttempt, type LsatChoice, type LsatDocument, type LsatMode, type LsatQuestion, type LsatSet,
 } from '../../src/shared/schemas/lsat';
 
 export interface QuestionSpec {
@@ -19,17 +20,18 @@ export interface QuestionSpec {
 
 const LETTERS = ['A', 'B', 'C', 'D', 'E'];
 
-export function question(n: number, spec: QuestionSpec): LsatQuestion {
+/** Question `n` (from 1) of a set; `index` is given only when the set has several. */
+export function question(n: number, spec: QuestionSpec, index?: number): LsatQuestion {
   const answer = spec.answer ?? 1;
+  const choices = LETTERS.map((l, i): LsatChoice => (i === answer
+    ? { text: `Choice ${l}`, rationale: `${l} is right.`, answer: true }
+    : { text: `Choice ${l}`, rationale: `${l} is wrong.`, trap: i % 2 === 0 ? 'reversal' : 'beside-the-point' }));
   const q: LsatQuestion = {
-    n,
     stem: `Which choice is right (${n})?`,
-    choices: LETTERS.map(l => `Choice ${l}`),
-    answer,
-    rationales: LETTERS.map((l, i) => (i === answer ? `${l} is right.` : `${l} is wrong.`)),
-    traps: LETTERS.map((_, i) => (i === answer ? '' : i % 2 === 0 ? 'reversal' : 'beside-the-point')),
+    choices,
     skills: Object.fromEntries(spec.skills.map(s => [s, true as const])),
   };
+  if (index !== undefined) q.index = index;
   if (spec.level) q.level = spec.level;
   if (spec.role) q.role = spec.role;
   return q;
@@ -41,7 +43,7 @@ export function questionSet(id: string, specs: QuestionSpec[], section = 'Logic'
     kind: specs.length > 1 ? 'passage' : 'argument',
     source: 'invented',
     stimulus: `Text of ${id}.\n\nIts *second* paragraph.`,
-    questions: Object.fromEntries(specs.map((spec, i) => [String(i + 1), question(i + 1, spec)])),
+    questions: Object.fromEntries(specs.map((spec, i) => [String(i + 1), question(i + 1, spec, specs.length > 1 ? i : undefined)])),
   };
 }
 
@@ -70,11 +72,11 @@ export function lsatDoc(sets: Record<string, QuestionSpec[]> = STANDARD_SETS): L
   const doc = createLsatDoc('LSAT practice');
   doc.bank = { version: 'v1', title: 'Invented bank', secondsPerQuestion: 80 };
   doc.skills = {
-    flaw: { axis: 'task', section: 'Logic', name: 'Find the flaw', order: 1, share: 0.5, description: 'Say where the argument goes *wrong*.', looksLike: 'It asks for the error.', method: 'Find the gap first.' },
-    assumption: { axis: 'task', section: 'Logic', name: 'Find the assumption', order: 2, share: 0.3, description: 'Name the missing step.' },
-    weaken: { axis: 'task', section: 'Logic', name: 'Weaken', order: 3, share: 0.2, description: 'Pick the fact that hurts.' },
-    cause: { axis: 'pattern', section: 'Logic', name: 'Cause or coincidence', order: 1, description: 'Two things together are not one causing the other.' },
-    main: { axis: 'task', section: 'Reading', name: 'Main point', order: 1, share: 0.4, description: 'Say what the text is for.' },
+    flaw: { axis: 'task', section: 'Logic', name: 'Find the flaw', index: 0, share: 0.5, description: 'Say where the argument goes *wrong*.', looksLike: 'It asks for the error.', method: 'Find the gap first.' },
+    assumption: { axis: 'task', section: 'Logic', name: 'Find the assumption', index: 1, share: 0.3, description: 'Name the missing step.' },
+    weaken: { axis: 'task', section: 'Logic', name: 'Weaken', index: 2, share: 0.2, description: 'Pick the fact that hurts.' },
+    cause: { axis: 'pattern', section: 'Logic', name: 'Cause or coincidence', index: 0, description: 'Two things together are not one causing the other.' },
+    main: { axis: 'task', section: 'Reading', name: 'Main point', index: 0, share: 0.4, description: 'Say what the text is for.' },
   };
   doc.traps = {
     reversal: { name: 'Runs the rule backwards', description: 'Swaps the two halves of an if–then.' },
@@ -87,8 +89,8 @@ export function lsatDoc(sets: Record<string, QuestionSpec[]> = STANDARD_SETS): L
   return doc;
 }
 
-/** The time of the i-th minute of the test's morning: later answers get later times. */
-export const minute = (i: number): string => `2026-12-16T09:${String(i).padStart(2, '0')}:00.000Z`;
+/** The time of the i-th minute of the test's morning, in milliseconds since 1970: later answers get later times. */
+export const minute = (i: number): number => Date.UTC(2026, 11, 16, 9, i);
 
 /**
  * A log: each entry is `[question, choice]` or `[question, choice, mode]`,

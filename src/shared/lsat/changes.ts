@@ -25,9 +25,9 @@ export type BankFile = Pick<LsatDocument, 'bank' | 'skills' | 'traps' | 'sets'>;
  * `wrap` stores a string as an Automerge ImmutableString (pass worker-api's
  * `immutableString`; the engine's `changeDoc` offers the same). Every text of
  * the bank goes through it — see the load times in schemas/lsat.ts.
- * `imported` is the time, UTC. Refuses a document that is not an Lsat.
+ * `imported` is the time, in milliseconds since 1970. Refuses a document that is not an Lsat.
  */
-export function importBank(d: any, wrap: (s: string) => unknown, file: BankFile, imported: string): void {
+export function importBank(d: any, wrap: (s: string) => unknown, file: BankFile, imported: number): void {
   if (d['@type'] !== 'Lsat') return;
   const text = (v: any) => wrap(typeof v === 'string' ? v : v && typeof v.val === 'string' ? v.val : '');
   const has = (v: any) => v !== undefined && v !== null;
@@ -35,7 +35,7 @@ export function importBank(d: any, wrap: (s: string) => unknown, file: BankFile,
   const skills: any = {};
   for (const id of Object.keys(file.skills || {})) {
     const src: any = file.skills[id];
-    const k: any = { axis: src.axis, section: src.section, name: src.name, order: src.order, description: text(src.description) };
+    const k: any = { axis: src.axis, section: src.section, name: src.name, index: src.index, description: text(src.description) };
     if (has(src.share)) k.share = src.share;
     if (has(src.looksLike)) k.looksLike = text(src.looksLike);
     if (has(src.method)) k.method = text(src.method);
@@ -55,9 +55,15 @@ export function importBank(d: any, wrap: (s: string) => unknown, file: BankFile,
     const questions: any = {};
     for (const qId of Object.keys(src.questions || {})) {
       const from: any = src.questions[qId];
-      const q: any = { n: from.n, stem: text(from.stem), choices: (from.choices || []).map(text), answer: from.answer, skills: {} };
-      if (has(from.rationales)) q.rationales = from.rationales.map(text);
-      if (has(from.traps)) q.traps = from.traps.map((t: any) => (typeof t === 'string' ? t : ''));
+      const choices = (from.choices || []).map((c: any) => {
+        const choice: any = { text: text(c.text) };
+        if (has(c.rationale)) choice.rationale = text(c.rationale);
+        if (typeof c.trap === 'string' && c.trap !== '') choice.trap = c.trap;
+        if (c.answer === true) choice.answer = true;
+        return choice;
+      });
+      const q: any = { stem: text(from.stem), choices, skills: {} };
+      if (has(from.index)) q.index = from.index;
       for (const skill of Object.keys(from.skills || {})) q.skills[skill] = true;
       if (has(from.level)) q.level = from.level;
       if (has(from.role)) q.role = from.role;
@@ -81,22 +87,24 @@ export function importBank(d: any, wrap: (s: string) => unknown, file: BankFile,
 }
 
 /**
- * Log one answer. `id` sorts by time (logic.ts `attemptId`); `ms` is how long
- * the question was on screen, or null when that is not known. The choice is
- * stored, never whether it was right.
+ * Log one answer. `id` sorts by time (logic.ts `attemptId`); `at` is the time
+ * in milliseconds since 1970; `ms` is how long the question was on screen, or
+ * null when that is not known. The choice is stored, never whether it was
+ * right. `wrap` is `immutableString`, as for `importBank`: the question key and
+ * the mode are stored as ImmutableStrings, which keeps the log small.
  */
 export function recordAttempt(
-  d: any, id: string, q: string, choice: number, at: string, mode: LsatMode, ms: number | null,
+  d: any, wrap: (s: string) => unknown, id: string, q: string, choice: number, at: number, mode: LsatMode, ms: number | null,
 ): void {
   if (!d.attempts) d.attempts = {};
   if (id in d.attempts) return;
-  const a: any = { q, choice, at, mode };
+  const a: any = { q: wrap(q), choice, at, mode: wrap(mode) };
   if (typeof ms === 'number' && ms >= 0) a.ms = Math.round(ms);
   d.attempts[id] = a;
 }
 
 /** Report a question as wrong or unclear: it is no longer asked or scored. Flagging again replaces the note. */
-export function flagQuestion(d: any, q: string, at: string, note: string): void {
+export function flagQuestion(d: any, q: string, at: number, note: string): void {
   if (!d.flagged) d.flagged = {};
   d.flagged[q] = { at, note };
 }

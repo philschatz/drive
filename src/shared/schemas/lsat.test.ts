@@ -6,7 +6,7 @@ import { lsatDoc } from '../../../tests/support/lsat-bank';
 
 /** The invented bank: sets f1…f3, a1, a2, w1, w2 (one question each), p1 (three), ex (a worked example). */
 const doc = (): LsatDocument => lsatDoc();
-const AT = '2026-12-16T09:30:00.000Z';
+const AT = Date.UTC(2026, 11, 16, 9, 30);
 
 const errors = (d: unknown) => validateDocument(d).filter(e => e.kind !== 'warning');
 const warnings = (d: unknown) => validateDocument(d).filter(e => e.kind === 'warning');
@@ -18,15 +18,16 @@ describe('Lsat schema', () => {
     expect(validateDocument(doc())).toEqual([]);
   });
 
-  it('accepts bank text in either form: a string, or an ImmutableString as it crosses a thread', () => {
+  it('accepts bank and log text in either form: a string, or an ImmutableString as it crosses a thread', () => {
     const d = doc();
     const q = d.sets.f1.questions['1'];
     d.sets.f1.stimulus = { val: 'A town fitted lamps.' };
     q.stem = { val: 'What follows?' };
-    q.choices = q.choices.map(c => ({ val: lsatText(c) }));
-    q.rationales = q.rationales!.map(r => ({ val: lsatText(r) }));
+    q.choices = q.choices.map(c => ({ ...c, text: { val: lsatText(c.text) }, rationale: { val: lsatText(c.rationale) } }));
     d.skills.flaw.description = { val: 'Say where it goes wrong.' };
     d.traps.reversal.description = { val: 'Backwards.' };
+    d.attempts.a1 = { q: { val: 'f1/1' }, choice: 1, at: AT, mode: { val: 'review' } };
+    d.attempts.a2 = { q: 'f1/1', choice: 1, at: AT, mode: 'review' };
     expect(validateDocument(d)).toEqual([]);
     expect(lsatText(q.stem)).toBe('What follows?');
     expect(lsatText('plain')).toBe('plain');
@@ -36,11 +37,12 @@ describe('Lsat schema', () => {
 
   it('rejects a mistyped field and a missing one', () => {
     const d: any = doc();
-    d.sets.f1.questions['1'].answer = 'B';
+    d.sets.f1.questions['1'].choices[1].answer = 'yes';
     delete d.sets.f2.stimulus;
     d.skills.flaw.axis = 'topic';
+    d.attempts.a1 = { q: 'f1/1', choice: 1, at: new Date(AT).toISOString(), mode: { val: 'exam' } };
     expect(paths(d)).toEqual(expect.arrayContaining([
-      'sets.f1.questions.1.answer', 'sets.f2.stimulus', 'skills.flaw.axis',
+      'sets.f1.questions.1.choices.1.answer', 'sets.f2.stimulus', 'skills.flaw.axis', 'attempts.a1.at', 'attempts.a1.mode',
     ]));
   });
 
@@ -64,31 +66,32 @@ describe('Lsat schema', () => {
 });
 
 describe('Lsat dependencies', () => {
-  it('wants the answer to be one of the choices, and at least two of those', () => {
+  it('wants exactly one choice to be the answer, and at least two choices', () => {
     const d = doc();
-    d.sets.f1.questions['1'].answer = 5;
-    d.sets.f2.questions['1'].choices = ['Only one'];
-    d.sets.f2.questions['1'].answer = 0;
-    delete d.sets.f2.questions['1'].rationales;
-    delete d.sets.f2.questions['1'].traps;
-    expect(paths(d)).toEqual(['sets.f1.questions.1.answer', 'sets.f2.questions.1.choices']);
+    delete d.sets.f1.questions['1'].choices[1].answer;
+    d.sets.f2.questions['1'].choices[3].answer = true;
+    d.sets.f3.questions['1'].choices = [{ text: 'Only one', answer: true }];
+    expect(paths(d)).toEqual(['sets.f1.questions.1.choices', 'sets.f2.questions.1.choices', 'sets.f3.questions.1.choices']);
+    expect(errors(d).map(e => e.message)).toEqual([
+      'no choice is the answer', '2 choices are the answer', 'a question needs at least two choices',
+    ]);
   });
 
-  it('wants reasons and traps to line up with the choices', () => {
+  it('wants a position for each question of a set of several, and none for a lone one', () => {
     const d = doc();
-    d.sets.f1.questions['1'].rationales!.pop();
-    d.sets.f1.questions['1'].traps!.push('');
-    expect(paths(d)).toEqual(['sets.f1.questions.1.rationales', 'sets.f1.questions.1.traps']);
-    expect(errors(d)[0].message).toBe('4 rationales for 5 choices');
+    expect(d.sets.f1.questions['1']).not.toHaveProperty('index');
+    expect(d.sets.p1.questions['2'].index).toBe(1);
+    delete d.sets.p1.questions['2'].index;
+    expect(paths(d)).toEqual(['sets.p1.questions.2.index']);
   });
 
   it('wants every skill and trap a question names to exist', () => {
     const d = doc();
     d.sets.f1.questions['1'].skills = { flaw: true, guessing: true };
-    d.sets.f1.questions['1'].traps![0] = 'shiny';
+    d.sets.f1.questions['1'].choices[0].trap = 'shiny';
     d.sets.f2.questions['1'].skills = {};
     expect(paths(d)).toEqual([
-      'sets.f1.questions.1.traps.0', 'sets.f1.questions.1.skills.guessing', 'sets.f2.questions.1.skills',
+      'sets.f1.questions.1.choices.0.trap', 'sets.f1.questions.1.skills.guessing', 'sets.f2.questions.1.skills',
     ]);
   });
 
@@ -108,11 +111,11 @@ describe('Lsat dependencies', () => {
     expect(warnings(d).map(e => e.path.join('.'))).toEqual(['attempts.a2.q', 'flagged.dropped/1']);
   });
 
-  it('rejects an attempt that picked a choice the question does not have, or at no real time', () => {
+  it('rejects an attempt that picked a choice the question does not have, or at no usable time', () => {
     const d: any = doc();
     d.attempts.a1 = { q: 'f1/1', choice: 5, at: AT, mode: 'practice' };
-    d.attempts.a2 = { q: 'f1/1', choice: 0, at: '2026-13-45T00:00:00Z', mode: 'practice' };
-    d.attempts.a3 = { q: 'f1/1', choice: 0, at: 'yesterday', mode: 'practice' };
+    d.attempts.a2 = { q: 'f1/1', choice: 0, at: -1, mode: 'practice' };
+    d.attempts.a3 = { q: 'f1/1', choice: 0, at: AT + 0.5, mode: 'practice' };
     d.attempts.a4 = { q: 'f1/1', choice: 0, at: AT, mode: 'exam' };
     expect(paths(d)).toEqual(expect.arrayContaining([
       'attempts.a1.choice', 'attempts.a2.at', 'attempts.a3.at', 'attempts.a4.mode',

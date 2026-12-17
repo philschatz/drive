@@ -25,7 +25,7 @@ describe('readBank', () => {
     expect(skillGroups(bank).map(g => [g.section, g.tasks.length, g.patterns.length])).toEqual([['Logic', 3, 1], ['Reading', 1, 0]]);
     expect(bank.keys).toEqual(['a1/1', 'a2/1', 'ex/1', 'f1/1', 'f2/1', 'f3/1', 'p1/1', 'p1/2', 'p1/3', 'w1/1', 'w2/1']);
     expect(bank.sets.p1.questions).toEqual(['p1/1', 'p1/2', 'p1/3']);
-    expect(bank.question['w1/1']).toMatchObject({ set: 'w1', n: 1, answer: 1, skills: ['cause', 'weaken'], level: 2, role: 'diagnostic' });
+    expect(bank.question['w1/1']).toMatchObject({ set: 'w1', index: 0, answer: 1, skills: ['cause', 'weaken'], level: 2, role: 'diagnostic' });
     expect(bank.skill.flaw.example).toBe('ex/1');
     expect(bank.skill.cause.share).toBeNull();
     expect(bank).toMatchObject({ version: 'v1', title: 'Invented bank', secondsPerQuestion: 80 });
@@ -34,27 +34,28 @@ describe('readBank', () => {
   it('reads text in either form into plain strings', () => {
     const doc = lsatDoc();
     doc.sets.f1.stimulus = { val: 'Wrapped.' };
-    doc.sets.f1.questions['1'].choices[0] = { val: 'Wrapped choice' };
+    doc.sets.f1.questions['1'].choices[0].text = { val: 'Wrapped choice' };
     doc.skills.flaw.method = { val: 'Wrapped method' };
     const bank = readBank(doc);
     expect(bank.sets.f1.stimulus).toBe('Wrapped.');
-    expect(bank.question['f1/1'].choices.slice(0, 2)).toEqual(['Wrapped choice', 'Choice B']);
+    expect(bank.question['f1/1'].choices.slice(0, 2).map(c => c.text)).toEqual(['Wrapped choice', 'Choice B']);
     expect(bank.skill.flaw.method).toBe('Wrapped method');
     expect(bank.skill.weaken.method).toBe('');
   });
 
   it('leaves out what it cannot ask, and pads what a question lacks', () => {
     const doc: any = lsatDoc();
-    doc.sets.f1.questions['1'].answer = 9;
-    doc.sets.f2.questions['1'].choices = ['Only one'];
-    delete doc.sets.f3.questions['1'].rationales;
+    doc.sets.f1.questions['1'].choices[3].answer = true;
+    doc.sets.f2.questions['1'].choices = [{ text: 'Only one', answer: true }];
+    for (const c of doc.sets.f3.questions['1'].choices) { delete c.rationale; delete c.trap; }
     delete doc.sets.f3.questions['1'].level;
     doc.sets.a1 = 'nonsense';
     doc.skills.flaw.example = 'gone/1';
     const bank = readBank(doc);
     expect(bank.keys).toEqual(['a2/1', 'ex/1', 'f3/1', 'p1/1', 'p1/2', 'p1/3', 'w1/1', 'w2/1']);
     expect(bank.sets.f1).toBeUndefined();
-    expect(bank.question['f3/1'].rationales).toEqual(['', '', '', '', '']);
+    expect(bank.question['f3/1'].choices.map(c => [c.rationale, c.trap])).toEqual([['', ''], ['', ''], ['', ''], ['', ''], ['', '']]);
+    expect(bank.question['f3/1'].answer).toBe(1);
     expect(bank.question['f3/1'].level).toBe(2);
     expect(bank.skill.flaw.example).toBeNull();
   });
@@ -72,16 +73,17 @@ describe('readBank', () => {
 });
 
 describe('readProgress', () => {
-  it('orders the log by time and marks a question answered before', () => {
+  it('orders the log by time, reads its key and mode in either form, and marks a question answered before', () => {
     const bank = readBank(lsatDoc());
     const log: Record<string, LsatAttempt> = {
       z: { q: 'f1/1', choice: WRONG, at: minute(1), mode: 'practice' },
-      a: { q: 'f1/1', choice: RIGHT, at: minute(5), mode: 'review', ms: 30500 },
+      a: { q: { val: 'f1/1' }, choice: RIGHT, at: minute(5), mode: { val: 'review' }, ms: 30500 },
       m: { q: 'f2/1', choice: RIGHT, at: minute(3), mode: 'practice' },
     };
     const p = readProgress(bank, log, {});
     expect(p.log.map(a => [a.id, a.correct, a.repeat, a.ms])).toEqual([['z', false, false, null], ['m', true, false, null], ['a', true, true, 30500]]);
     expect(p.byQuestion['f1/1'].map(a => a.id)).toEqual(['z', 'a']);
+    expect(p.log[2]).toMatchObject({ q: 'f1/1', mode: 'review' });
   });
 
   it('leaves out what the bank cannot score: unknown, flagged, a worked example, a choice that is not there', () => {
@@ -155,7 +157,8 @@ describe('skillStats', () => {
 
   it('re-scores the past when the bank changes its answer key', () => {
     const doc = lsatDoc();
-    doc.sets.f1.questions['1'].answer = WRONG;
+    delete doc.sets.f1.questions['1'].choices[RIGHT].answer;
+    doc.sets.f1.questions['1'].choices[WRONG].answer = true;
     expect(skillStats(progress([['f1/1', WRONG]], { doc })).flaw.correct).toBe(1);
   });
 });
@@ -297,7 +300,7 @@ describe('small things', () => {
   });
 
   it('attempt ids sort by time', () => {
-    expect(attemptId('2026-12-16T09:30:00.123Z', 'k3f!x')).toBe('20261216T093000123Z-k3fx');
+    expect(attemptId(Date.UTC(2026, 11, 16, 9, 30, 0, 123), 'k3f!x')).toBe('20261216T093000123Z-k3fx');
     expect(attemptId(minute(9), '')).toBe('20261216T090900000Z-0');
     expect(attemptId(minute(9), 'zz') < attemptId(minute(10), 'aa')).toBe(true);
   });
