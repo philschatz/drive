@@ -9,10 +9,12 @@ import { FocusTopBar } from './FocusTopBar';
 import type { ColorTarget } from './ColorSheet';
 import { ContextMenu, ContextMenuTrigger } from '@/components/ui/context-menu';
 import {
-  sortedEntries,
+  sortedEntries, shortId,
   a1ToInternal, internalToA1,
   getDisplayValue,
 } from './helpers';
+import { ruleForCell, matchChoice } from './data-validation';
+import { showToast } from '@/components/ui/toast';
 import { type FormulaEditorApi, type FormulaHighlight, isRange } from './FormulaEditor';
 import { BottomEditorBar, type AggregateChip } from './BottomEditorBar';
 import { computeSelectionAggregates } from './aggregates';
@@ -30,7 +32,7 @@ import { useCanEdit } from '../../common/useCanEdit';
 import { HistorySlider } from '../../common/HistorySlider';
 import { useDocumentValidation } from '../../common/useDocumentValidation';
 import { DocLoader } from '../../common/useDocument';
-import type { HfBridge, MCResults, CondFormatResults } from './hf-bridge';
+import type { HfBridge, MCResults, CondFormatResults, ValidationLists } from './hf-bridge';
 import { DistributionPanel } from './DistributionPanel';
 import { formatDistValue } from './helpers';
 import { useAutofillDrag } from './useAutofillDrag';
@@ -39,7 +41,7 @@ import { useSheetActions } from './useSheetActions';
 import { GridHeaderRow } from './GridHeaderRow';
 import { sheetDiff, sheetKinds, sheetToShow, firstDiffCell, type SheetDiff } from './diff-cells';
 import type { ChangeKind } from '../../../../shared/version-changes';
-import { GridSheets } from './GridSheets';
+import { GridSheets, type DropdownUi } from './GridSheets';
 import './datagrid.css';
 
 // Custom function names from hf-functions.ts (for autocomplete).
@@ -162,6 +164,9 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
 
   const [mcResults, setMcResults] = useState<MCResults | null>(null);
   const condFormatResultsRef = useRef<CondFormatResults | null>(null);
+  /** Each dropdown's choices (by rule id), as the HyperFormula worker read them. */
+  const validationListsRef = useRef<ValidationLists>(new Map());
+  const [dropdownUi, setDropdownUi] = useState<DropdownUi>(null);
 
   const [currentSheetId, setCurrentSheetId] = useState<string | null>(null);
 
@@ -260,6 +265,18 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
     [sortedRowIds, sortedColIds],
   );
 
+  /** The dropdown over a visible cell, with its choices — null until the
+   *  worker has read them, and then nothing is refused. */
+  const dropdownAt = useCallback((col: number, row: number): { ruleId: string; choices: string[] | null } | null => {
+    const rules = activeSheetRef.current?.dataValidations;
+    if (!rules) return null;
+    const rowIdx = visibleRowOriginalIndices[row];
+    const colIdx = visibleColOriginalIndices[col];
+    if (rowIdx === undefined || colIdx === undefined) return null;
+    const hit = ruleForCell(rules, rowIdx, colIdx, cfRowIdxMap, cfColIdxMap);
+    return hit ? { ruleId: hit[0], choices: validationListsRef.current.get(hit[0]) ?? null } : null;
+  }, [visibleRowOriginalIndices, visibleColOriginalIndices, cfRowIdxMap, cfColIdxMap]);
+
   const columnDefs = useMemo(() => {
     if (!currentSheet?.columns) return [];
     return sortedEntries(currentSheet.columns)
@@ -339,13 +356,32 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
   }, [docId]);
 
   // Write a cell value to the Automerge doc and send to HF worker for immediate evaluation.
-  const commitCellValue = useCallback((col: number, row: number, value: string) => {
-    if (!canEditRef.current || !docId) return;
-    if (col >= visibleColIds.length || row >= visibleRowIds.length || !currentSheetId) return;
+  //
+  // `typed`: the value was typed into the editor, so a dropdown cell refuses one
+  // that isn't among its choices (and takes a choice spelled differently in the
+  // list's spelling). Only typing is refused — a pick is a choice already, and
+  // paste, autofill, a formula or a peer's edit go in and get the cell's
+  // "not one of the choices" marker, as in Excel. Returns false only when a
+  // dropdown refused the value (a write that can't happen at all isn't refused).
+  const commitCellValue = useCallback((col: number, row: number, value: string, opts?: { typed?: boolean }): boolean => {
+    if (!canEditRef.current || !docId) return true;
+    if (col >= visibleColIds.length || row >= visibleRowIds.length || !currentSheetId) return true;
     const rowId = visibleRowIds[row];
     const colId = visibleColIds[col];
     const cellKey = `${rowId}:${colId}`;
     const sid = currentSheetId;
+    const before = activeSheetRef.current?.cells?.[cellKey]?.value ?? '';
+    if (opts?.typed && value.trim() !== '' && !value.startsWith('=') && value !== before) {
+      const choices = dropdownAt(col, row)?.choices;
+      if (choices) {
+        const choice = matchChoice(value, choices);
+        if (choice === null) {
+          showToast(`"${value.trim()}" isn't one of this cell's choices`);
+          return false;
+        }
+        value = choice;
+      }
+    }
     // A1 conversion uses original position in full sorted list
     const origRow = sortedRowIds.indexOf(rowId);
     const origCol = sortedColIds.indexOf(colId);
@@ -361,7 +397,8 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
     // Send to HF worker for immediate formula re-evaluation
     hfBridgeRef.current?.setCellContents(sid, rowId, colId, stored);
     setTick(t => t + 1);
-  }, [visibleColIds, visibleRowIds, sortedColIds, sortedRowIds, currentSheetId, sheetIdLookup, sheetRowColLookup, docId]);
+    return true;
+  }, [visibleColIds, visibleRowIds, sortedColIds, sortedRowIds, currentSheetId, sheetIdLookup, sheetRowColLookup, docId, dropdownAt]);
 
   // Start editing a cell
   const startEditing = useCallback((col: number, row: number) => {
@@ -380,14 +417,20 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
     setEditValue(display);
   }, [visibleColIds, visibleRowIds, sortedColIds, sortedRowIds, currentSheetId, sheetNameLookup, sheetRowColLookup]);
 
-  // Commit editing
-  const commitEdit = useCallback(() => {
+  // Commit editing. A typed value a dropdown refuses leaves the cell as it was:
+  // with `keepOnRefuse` (Enter, Tab) the editor stays open to fix it, and false
+  // comes back so the caller doesn't move on; anything else that ends an edit
+  // (tapping another cell, blur, leaving the sheet) drops it.
+  const commitEdit = useCallback((opts?: { keepOnRefuse?: boolean }): boolean => {
     editFromBarRef.current = false;
-    if (editCancelledRef.current) { editCancelledRef.current = false; return; }
-    if (!editingCell) return;
+    if (editCancelledRef.current) { editCancelledRef.current = false; return true; }
+    if (!editingCell) return true;
     const [col, row] = editingCell;
-    commitCellValue(col, row, editValue);
+    if (!commitCellValue(col, row, editValue, { typed: true })) {
+      if (opts?.keepOnRefuse) return false;
+    }
     setEditingCell(null);
+    return true;
   }, [editingCell, editValue, commitCellValue]);
 
   // Cancel editing — set a ref flag so the blur handler's stale closure
@@ -652,7 +695,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
     setTick,
     refs: {
       hfBridgeRef, computedValuesRef, errorMessagesRef, spillTargetsRef,
-      condFormatResultsRef, activeSheetRef, activeSheetUnsubRef, docMetaRef,
+      condFormatResultsRef, validationListsRef, activeSheetRef, activeSheetUnsubRef, docMetaRef,
     },
   });
 
@@ -989,6 +1032,23 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
     bridge.evalCondFormats(rules);
   }, [currentSheet?.conditionalFormats]);
 
+  // Send the active sheet's dropdown sources to the HF worker, which reads their
+  // choices (a source is often on a sheet only the worker has loaded). Keyed on
+  // the rules' content, since every change to the sheet brings a fresh object.
+  const dropdownSourcesKey = JSON.stringify(
+    Object.entries(currentSheet?.dataValidations ?? {}).map(([id, rule]: [string, any]) => ({
+      id,
+      source: {
+        sheetId: rule.source.sheetId,
+        rangeRowStart: rule.source.rangeRowStart, rangeRowEnd: rule.source.rangeRowEnd,
+        rangeColStart: rule.source.rangeColStart, rangeColEnd: rule.source.rangeColEnd,
+      },
+    })),
+  );
+  useEffect(() => {
+    hfBridgeRef.current?.evalValidationLists(JSON.parse(dropdownSourcesKey));
+  }, [dropdownSourcesKey]);
+
   // Formula bar value
   const formulaBarValue = useMemo(() => {
     if (!selectedCell || !currentSheet) return '';
@@ -1116,6 +1176,29 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
     return formatCache.get(`${origRow}:${origCol}`);
   }, [selectedCell, formatCache, visibleRowOriginalIndices, visibleColOriginalIndices]);
 
+  const hasDropdowns = !!currentSheet?.dataValidations;
+  // The selected cell's dropdown, if it has one.
+  const selectedDropdown = selectedCell && !isMultiSelect ? dropdownAt(selectedCell[0], selectedCell[1]) : null;
+
+  /** Open a cell's choices. An edit in progress is dropped: the pick replaces it. */
+  const openChoicePicker = (col: number, row: number, ruleId: string) => {
+    if (!canEditRef.current) return;
+    if (editingCell) cancelEdit();
+    setDropdownUi({ kind: 'pick', col, row, ruleId });
+  };
+
+  /** A new dropdown over the selection, opened on its "Choices from" field. */
+  const openNewDropdown = () => {
+    if (!selectedCell) return;
+    const r = selectionRange ?? { minCol: selectedCell[0], maxCol: selectedCell[0], minRow: selectedCell[1], maxRow: selectedCell[1] };
+    const range = {
+      rangeRowStart: visibleRowIds[r.minRow], rangeRowEnd: visibleRowIds[r.maxRow],
+      rangeColStart: visibleColIds[r.minCol], rangeColEnd: visibleColIds[r.maxCol],
+    };
+    if (Object.values(range).some(id => !id)) return;
+    setDropdownUi({ kind: 'edit', ruleId: shortId(), newRanges: { [shortId()]: range } });
+  };
+
   const commandState: GridCommandState = {
     canEdit,
     canUndo,
@@ -1129,6 +1212,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
       ? { type: contextMenu.type, indices: contextMenu.indices }
       : null,
     currentCellFormat,
+    selectedHasDropdown: selectedDropdown !== null,
   };
   const commandCtx: GridCommandContext = {
     sheet: doc2 ?? null,
@@ -1159,6 +1243,14 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
     formatCache,
     openResizeSheet: (kind) => { setHeaderMenu(null); setResizeKind(kind); },
     onPasteShortcut: handlePasteShortcut,
+    openDropdownEditor: () => {
+      setContextMenu(null);
+      if (selectedDropdown) setDropdownUi({ kind: 'edit', ruleId: selectedDropdown.ruleId, newRanges: null });
+      else openNewDropdown();
+    },
+    openChoicePicker: () => {
+      if (selectedCell && selectedDropdown) openChoicePicker(selectedCell[0], selectedCell[1], selectedDropdown.ruleId);
+    },
   };
   commandCtxRef.current = commandCtx;
   const commands = useGridCommands(commandState, commandCtx);
@@ -1457,6 +1549,11 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
                         const diffInfo = diffCellMap.get(`${ci}:${ri}`);
                         const rawValue = currentSheet?.cells[`${rowId}:${colId}`]?.value || '';
                         let display = getDisplayValue(computedValues, rawValue, effectiveSheetId ?? '', rowId, colId);
+                        const dropdown = hasDropdowns ? dropdownAt(ci, ri) : null;
+                        // A value that got in without being typed (paste, autofill, a
+                        // formula, a peer) and isn't a choice. Errors show as errors.
+                        const offChoice = !!dropdown?.choices && !isEditing && display.trim() !== ''
+                          && !display.startsWith('#') && matchChoice(display, dropdown.choices) === null;
                         const cellFmt = formatCache.get(`${visibleRowOriginalIndices[ri]}:${visibleColOriginalIndices[ci]}`);
                         const mcKey = `${effectiveSheetId}:${rowId}:${colId}`;
                         const isEvaluating = rawValue.startsWith('=') && !computedValues?.has(mcKey);
@@ -1498,13 +1595,14 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
                         return (
                           <td
                             key={colId}
-                            className={'datagrid-cell' + (isSelected && !refInfo && !isEditing ? ' selected' : '') + (isEditing ? ' editing' : '') + (inRange && isMultiSelect ? ' in-range' : '') + (inAutofillTarget ? ' autofill-target' : '') + (isRowSelected || selectedCols.has(ci) ? ' header-selected' : '') + (peers ? ' peer-focused' : '') + (refInfo ? ' formula-ref-highlight' : '') + (isMcSource ? ' dist-source' : mcStats ? ' dist-dependent' : '') + (spillTargetsRef.current.has(`${effectiveSheetId}:${rowId}:${colId}`) ? ' spill-target' : '') + (isEvaluating ? ' evaluating' : '') + frozenClass}
+                            className={'datagrid-cell' + (dropdown ? ' has-dropdown' : '') + (isSelected && !refInfo && !isEditing ? ' selected' : '') + (isEditing ? ' editing' : '') + (inRange && isMultiSelect ? ' in-range' : '') + (inAutofillTarget ? ' autofill-target' : '') + (isRowSelected || selectedCols.has(ci) ? ' header-selected' : '') + (peers ? ' peer-focused' : '') + (refInfo ? ' formula-ref-highlight' : '') + (isMcSource ? ' dist-source' : mcStats ? ' dist-dependent' : '') + (spillTargetsRef.current.has(`${effectiveSheetId}:${rowId}:${colId}`) ? ' spill-target' : '') + (isEvaluating ? ' evaluating' : '') + frozenClass}
                             style={Object.keys(cellStyle).length > 0 ? cellStyle : undefined}
                             title={mcStats ? `μ=${mcStats.mean.toFixed(2)} σ=${mcStats.stdev.toFixed(2)} [P5=${mcStats.p5.toFixed(2)}, P95=${mcStats.p95.toFixed(2)}]` : peers ? `${peerDisplayName(peers.peerId, peers.userGroupId)} is editing` : undefined}
                             data-cell-col={ci}
                             data-cell-row={ri}
                             data-diff={diffInfo?.kind}
                             data-ghost={ghostValue ? '' : undefined}
+                            data-off-choice={offChoice ? '' : undefined}
                             onMouseDown={(e: any) => {
                               if (e.button !== 0) return;
                               if (isEditing) return; // clicking the cell being edited keeps the edit
@@ -1592,6 +1690,26 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
                             ) : (
                               <span className={display.startsWith('#') ? 'datagrid-cell-error' : rawValue.startsWith('=') ? 'datagrid-formula' : ''} title={display.startsWith('#') ? (errorMessages.get(`${effectiveSheetId}:${rowId}:${colId}`) || display) : undefined}>{display}</span>
                             )}
+                            {dropdown && !isEditing && (isSelected && canEdit ? (
+                              // A real button only on the selected cell: elsewhere a
+                              // tap selects the cell, as on any other cell.
+                              <button
+                                type="button"
+                                className="datagrid-dropdown-btn"
+                                aria-label="Choose a value"
+                                title="Choose a value"
+                                data-testid="dropdown-chevron"
+                                onMouseDown={(e: any) => { e.stopPropagation(); e.preventDefault(); }}
+                                onPointerDown={(e: any) => e.stopPropagation()}
+                                onDblClick={(e: any) => e.stopPropagation()}
+                                onClick={(e: any) => { e.stopPropagation(); openChoicePicker(ci, ri, dropdown.ruleId); }}
+                              >
+                                <span className="material-symbols-outlined datagrid-dropdown-glyph" aria-hidden="true" />
+                              </button>
+                            ) : (
+                              <div className="datagrid-dropdown-hint material-symbols-outlined datagrid-dropdown-glyph" aria-hidden="true" />
+                            ))}
+                            {offChoice && <div className="datagrid-off-choice" title="Not one of the choices" />}
                             {showAutofillHandle && (
                               <div
                                 className="autofill-handle"
@@ -1702,7 +1820,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
           }}
           onCommit={() => {
             const cell = editingCell;
-            commitEdit();
+            if (!commitEdit({ keepOnRefuse: true })) return;
             if (cell) {
               const nextRow = Math.min(cell[1] + 1, visibleRowIds.length - 1);
               selectCell(cell[0], nextRow);
@@ -1715,7 +1833,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
           }}
           onTab={() => {
             const cell = editingCell;
-            commitEdit();
+            if (!commitEdit({ keepOnRefuse: true })) return;
             if (cell) {
               const nextCol = Math.min(cell[0] + 1, visibleColIds.length - 1);
               selectCell(nextCol, cell[1]);
@@ -1743,6 +1861,23 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
         />
       )}
       <GridSheets
+        docId={docId}
+        dropdown={{
+          ui: dropdownUi,
+          setUi: setDropdownUi,
+          lists: validationListsRef.current,
+          pickCurrent: dropdownUi?.kind === 'pick'
+            ? getDisplayValue(
+              computedValuesRef.current,
+              currentSheet?.cells[`${visibleRowIds[dropdownUi.row]}:${visibleColIds[dropdownUi.col]}`]?.value || '',
+              effectiveSheetId ?? '', visibleRowIds[dropdownUi.row], visibleColIds[dropdownUi.col])
+            : '',
+          onPick: (col, row, value) => { commitCellValue(col, row, value); },
+          onAdd: openNewDropdown,
+          sheetName: sheetNameLookup,
+          sheetIdLookup,
+          sheetLines: sheetRowColLookup,
+        }}
         mutate={mutate}
         commands={commands}
         commandCtxRef={commandCtxRef}

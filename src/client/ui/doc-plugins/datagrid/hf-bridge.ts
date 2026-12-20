@@ -28,15 +28,21 @@ export interface CondFormatResults {
   matches: Map<string, Set<string>>;
 }
 
+/** ruleId → the dropdown's choices (sheet.dataValidations). */
+export type ValidationLists = Map<string, string[]>;
+
 export interface HfBridge {
   watch(docId: string, activeSheet: string): void;
   switchSheet(sheetId: string): void;
   unwatch(): void;
   setCellContents(sheetId: string, rowId: string, colId: string, value: string): void;
   evalCondFormats(rules: { id: string; conditionType: string; conditionValue?: string; ranges: { rangeRowStart: string; rangeRowEnd: string; rangeColStart: string; rangeColEnd: string }[] }[]): void;
+  /** The active sheet's dropdowns, whose choices the worker reads from their source ranges. */
+  evalValidationLists(rules: { id: string; source: { sheetId: string; rangeRowStart: string; rangeRowEnd: string; rangeColStart: string; rangeColEnd: string } }[]): void;
   onComputedValues(cb: (values: Map<string, string | number>, spillTargets: Set<string>, errors: Map<string, string>) => void): () => void;
   onMCResults(cb: (results: MCResults) => void): () => void;
   onCondFormatResults(cb: (results: CondFormatResults) => void): () => void;
+  onValidationLists(cb: (lists: ValidationLists) => void): () => void;
   destroy(): void;
 }
 
@@ -93,6 +99,7 @@ export function createHfBridge(subscribeQuery: QuerySubscriber): HfBridge {
   const valueListeners = new Set<(values: Map<string, string | number>, spillTargets: Set<string>, errors: Map<string, string>) => void>();
   const mcListeners = new Set<(results: MCResults) => void>();
   const cfListeners = new Set<(results: CondFormatResults) => void>();
+  const dvListeners = new Set<(lists: ValidationLists) => void>();
 
   worker.onmessage = (e) => {
     const msg = e.data;
@@ -111,6 +118,9 @@ export function createHfBridge(subscribeQuery: QuerySubscriber): HfBridge {
         matches.set(ruleId, new Set(keys));
       }
       for (const cb of cfListeners) cb({ matches });
+    } else if (msg.type === 'validation-lists') {
+      const lists: ValidationLists = new Map(Object.entries(msg.lists as Record<string, string[]>));
+      for (const cb of dvListeners) cb(lists);
     }
   };
 
@@ -130,6 +140,9 @@ export function createHfBridge(subscribeQuery: QuerySubscriber): HfBridge {
     evalCondFormats(rules) {
       worker.postMessage({ type: 'eval-cond-formats', rules });
     },
+    evalValidationLists(rules) {
+      worker.postMessage({ type: 'eval-validation-lists', rules });
+    },
     onComputedValues(cb) {
       valueListeners.add(cb);
       return () => { valueListeners.delete(cb); };
@@ -142,6 +155,10 @@ export function createHfBridge(subscribeQuery: QuerySubscriber): HfBridge {
       cfListeners.add(cb);
       return () => { cfListeners.delete(cb); };
     },
+    onValidationLists(cb) {
+      dvListeners.add(cb);
+      return () => { dvListeners.delete(cb); };
+    },
     destroy() {
       worker.postMessage({ type: 'unwatch' });
       worker.terminate();
@@ -153,6 +170,7 @@ export function createHfBridge(subscribeQuery: QuerySubscriber): HfBridge {
       valueListeners.clear();
       mcListeners.clear();
       cfListeners.clear();
+      dvListeners.clear();
     },
   };
 }

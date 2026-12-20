@@ -14,6 +14,7 @@ import { runMonteCarlo, type MCResults } from './monte-carlo';
 import { sampleDistribution, computeStats, type DistributionInfo, type DistributionStats } from './distributions';
 import { sheetStructureChanged, changedCellKeys, planMonteCarloBudget } from './hf-diff';
 import { parseInternal, extractCellRefs, type FormulaAST, type CellRef } from './formula-parser';
+import { listChoices, MAX_CHOICES } from './data-validation';
 import { createLogger } from '../../../../shared/logger';
 
 const log = createLogger('hf-worker');
@@ -29,6 +30,7 @@ const MC_MAX_SAMPLED_CELLS = 2000;       // max cells tracked per Monte-Carlo it
 const MC_MAX_TOTAL_SAMPLES = 400_000;    // max (cells × iterations) of Monte-Carlo work
 const MC_MAX_DIST_CELLS = 500;           // max distinct distribution source cells
 const COND_FORMAT_MAX_CELLS = 20_000;    // max cells evaluated across all customFormula rules
+const VALIDATION_MAX_SOURCE_CELLS = 50_000; // max dropdown-source cells read across all rules
 
 // --- Types ---
 
@@ -46,13 +48,20 @@ interface CondFormatRuleMsg {
   ranges: { rangeRowStart: string; rangeRowEnd: string; rangeColStart: string; rangeColEnd: string }[];
 }
 
+/** A dropdown whose choices are read from a range (sheet.dataValidations). */
+interface ValidationListMsg {
+  id: string;
+  source: { sheetId: string; rangeRowStart: string; rangeRowEnd: string; rangeColStart: string; rangeColEnd: string };
+}
+
 type MainToHf =
   | { type: 'init'; port: MessagePort }
   | { type: 'watch'; docId: string; activeSheet: string }
   | { type: 'switch-sheet'; sheetId: string }
   | { type: 'unwatch' }
   | { type: 'set-cell'; sheetId: string; rowId: string; colId: string; value: string }
-  | { type: 'eval-cond-formats'; rules: CondFormatRuleMsg[] };
+  | { type: 'eval-cond-formats'; rules: CondFormatRuleMsg[] }
+  | { type: 'eval-validation-lists'; rules: ValidationListMsg[] };
 
 // --- State ---
 
@@ -78,6 +87,12 @@ const depCells = new Map<string, Set<string>>();
 
 // Cached conditional format rules with customFormula
 let pendingCondFormatRules: CondFormatRuleMsg[] = [];
+
+// The active sheet's dropdowns. Their source sheets are loaded like formula
+// dependencies, so a list on another sheet (and the formulas feeding it) is
+// computed here, where the main thread — which loads only the active sheet —
+// cannot.
+let pendingValidationRules: ValidationListMsg[] = [];
 
 /** Merge formula cells and dep cells into a unified view per sheet. */
 function getMergedSheetData(): Map<string, SheetInfo> {
@@ -394,11 +409,56 @@ function evaluateAndPost(runMC: boolean) {
     if (activeInfo) evaluateCondFormats(activeInfo);
   }
 
+  if (pendingValidationRules.length > 0) evaluateValidationLists(merged);
+
   // Auto-run Monte Carlo only after a full rebuild (registry is populated then).
   if (runMC) {
     const registry = getDistributionRegistry();
     if (registry.size > 0) maybeRunMonteCarlo(merged, registry);
   }
+}
+
+/**
+ * Each dropdown's choices: its source range's display values, as the grid shows
+ * them (dates as dates, a spill included), errors and blanks left out.
+ * A source whose sheet or lines are not (yet) loaded gets no list, and the
+ * main thread then refuses nothing — it cannot tell what the choices are. So
+ * does one too big to read whole (past the cell budget, or more than
+ * MAX_CHOICES distinct values): a partial list would refuse real choices.
+ */
+function evaluateValidationLists(merged: Map<string, SheetInfo>) {
+  if (!hf) return;
+  const lists: Record<string, string[]> = {};
+  let budget = VALIDATION_MAX_SOURCE_CELLS;
+  let truncated = false;
+  for (const rule of pendingValidationRules) {
+    const { source } = rule;
+    const sheet = sheetOrder.indexOf(source.sheetId);
+    const info = merged.get(source.sheetId);
+    if (sheet === -1 || !info) continue;
+    const r0 = info.rows.indexOf(source.rangeRowStart);
+    const r1 = info.rows.indexOf(source.rangeRowEnd);
+    const c0 = info.cols.indexOf(source.rangeColStart);
+    const c1 = info.cols.indexOf(source.rangeColEnd);
+    if (r0 === -1 || r1 === -1 || c0 === -1 || c1 === -1) continue;
+    const cells = (r1 - r0 + 1) * (c1 - c0 + 1);
+    if (cells > budget) { truncated = true; continue; }
+    budget -= cells;
+    const values: unknown[] = [];
+    for (let row = r0; row <= r1; row++) {
+      for (let col = c0; col <= c1; col++) {
+        const addr = { sheet, col, row };
+        const raw = hf.getCellValue(addr);
+        // An error stays an object, so a real value starting with "#" survives.
+        values.push(raw !== null && typeof raw === 'object' ? raw : formatCellValue(addr).value);
+      }
+    }
+    const choices = listChoices(values, MAX_CHOICES + 1);
+    if (choices.length > MAX_CHOICES) { truncated = true; continue; }
+    lists[rule.id] = choices;
+  }
+  if (truncated) log.warn(`Dropdowns: a source over ${VALIDATION_MAX_SOURCE_CELLS} cells or ${MAX_CHOICES} choices was skipped`);
+  (self as any).postMessage({ type: 'validation-lists', lists });
 }
 
 /** Full rebuild + evaluate. Use for structural changes and initial load. */
@@ -610,6 +670,11 @@ function resolveDeps(): boolean {
     }
   }
 
+  // A dropdown's choices are read from its source sheet as well.
+  for (const rule of pendingValidationRules) {
+    if (rule.source.sheetId !== activeSheetId) newDepSheets.add(rule.source.sheetId);
+  }
+
   // Check if set of dependency sheets changed
   let changed = newDepSheets.size !== depCells.size;
   if (!changed) {
@@ -748,5 +813,12 @@ self.onmessage = (e: MessageEvent<MainToHf>) => {
     if (hf && formulaData) {
       evaluateCondFormats(formulaData);
     }
+  }
+
+  if (msg.type === 'eval-validation-lists') {
+    pendingValidationRules = msg.rules;
+    // A new source sheet subscribes it; its data arriving rebuilds and evaluates.
+    // Otherwise the lists can be read from what HF already holds.
+    if (formulaData && !resolveDeps() && hf) evaluateValidationLists(getMergedSheetData());
   }
 };

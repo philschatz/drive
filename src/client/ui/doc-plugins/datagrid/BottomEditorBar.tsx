@@ -134,6 +134,8 @@ export function BottomEditorBar({
   const alignMenuRef = useRef<any>(null);
   const inset = useKeyboardInset();
 
+  // Present only on a dropdown cell (and for an editor).
+  const pickChoice = resolveCommand('pick-choice');
   const align = resolveCommand(
     ['align-left', 'align-center', 'align-right'].find(id => resolveCommand(id).isChecked) ?? 'align-left',
   );
@@ -192,6 +194,17 @@ export function BottomEditorBar({
           placeholder="Enter text or formula"
           apiRef={apiRef}
         />
+        {pickChoice.isEnabled && (
+          <button
+            aria-label={pickChoice.label}
+            title={pickChoice.label}
+            data-testid="bar-pick-choice"
+            className="inline-flex items-center justify-center h-10 w-10 rounded-full state-layer shrink-0"
+            onClick={pickChoice.execute}
+          >
+            <span className="material-symbols-outlined" style={{ fontSize: 22 }}>arrow_drop_down_circle</span>
+          </button>
+        )}
       </div>
       )}
 

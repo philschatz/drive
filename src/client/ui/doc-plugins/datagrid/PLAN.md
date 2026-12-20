@@ -339,7 +339,7 @@ Inserts `count` new rows/columns by interpolating float index values between the
 2. Compute formula rewrites: `updateFormulasForDeletion` scans all cells for references to the deleted rows/cols
    - Single-cell refs to a deleted cell → rewrite to `#REF!`
    - Range refs that span deleted rows/cols → shrink the range to exclude them (using "nearest surviving neighbour" logic)
-3. Apply rewrites and deletions atomically in a single `mutate` call
+3. Apply rewrites and deletions atomically in a single `mutate` call — `deleteLinesChange` in `sheet-actions.ts`, self-contained because it runs in the worker as source text. It also repairs every stored range that names a deleted line: an endpoint moves inward to the nearest surviving line, and a range left with none is dropped. That covers this sheet's `formats`, `conditionalFormats` and `dataValidations`, and every sheet's dropdown `source` pointing here; a rule left with no ranges, or no source, goes too
 4. Clear row/col selection
 
 ---
@@ -386,7 +386,21 @@ Three flavors: `cell-ctx`, `row-ctx`, `col-ctx` — determined by which element 
 
 ---
 
-## 19. File Map
+## 19. Dropdowns (`sheet.dataValidations`)
+
+What Google Sheets' xlsx export of "Dropdown (from a range)" carries, and only that — Phil's budget is the reference file. Each rule is `{ index, ranges, source }`: the cells that get the dropdown (id ranges, like `formats`), and the range whose values are the choices (`source`, an id range plus `sheetId`, usually another sheet). The highest `index` wins an overlap.
+
+- **Choices are computed in the HyperFormula worker.** A source is often a formula's spill on a sheet the grid has not loaded (Google's own pattern: `SORT(UNIQUE(…))` on a helper sheet). The grid sends the active sheet's rules (`evalValidationLists`), the worker loads the source sheets as dependencies and posts each rule's distinct display values back after every evaluation. A source over `VALIDATION_MAX_SOURCE_CELLS`, or with more than `MAX_CHOICES` distinct values, gets **no list**, not a partial one.
+- **No list means nothing is refused.** Until the worker has answered (or when it can't), a dropdown cell takes anything and shows no marker.
+- **Typing is refused, nothing else.** A typed value that isn't a choice is not written: a toast says so, and Enter/Tab leave the editor open to fix it (any other way out of the edit drops it). A choice typed in another case or with stray spaces is written in the list's spelling. A pick, paste, autofill, formula or a peer's edit goes in — Excel does the same — and a value that isn't a choice gets a red corner marker (`data-off-choice`).
+- **Surfaces.** A muted chevron on every dropdown cell, a real button on the selected one; the bottom bar's "Choose a value"; Alt+Down (`pick-choice`, which leaves the key alone off a dropdown — `keysOnlyWhenEnabled`). All open `ChoicePickerSheet`. The cell menu's "Dropdown…" and the format sheet's "Dropdowns" list lead to `DataValidationEditor`, a `PropertySheet` with *Applies to* and *Choices from*; a new rule opens on *Choices from*, whose Save creates it over the selection — one change.
+- **Deliberately unsupported** (none of it is in the reference file): a list typed as items (`"a,b,c"`), warn-only rules (every dropdown rejects; nothing is stored per rule), Google's "allow multiple selections" (xlsx cannot express it), defined names and whole-column sources, and the `x14` extension block ExcelJS cannot read. The importer skips such rules rather than half-importing them.
+
+Frozen panes import as the sheet's `frozenRows`/`frozenCols`, counted over *visible* lines (a hidden frozen row does not count).
+
+---
+
+## 20. File Map
 
 ```
 src/client/ui/doc-plugins/datagrid/
@@ -399,6 +413,9 @@ src/client/ui/doc-plugins/datagrid/
                       internalToR1C1, buildSheetData, getDisplayValue, shortId,
                       generateAutofillValues, updateFormulasForDeletion
   datagrid.css        All grid-specific styles
+  data-validation.ts  Dropdowns: A1 ↔ id ranges, ruleForCell, listChoices,
+                      matchChoice, and the rule changes
+  ChoicePickerSheet.tsx, DataValidationSheet.tsx, DataValidationEditor.tsx
 
 src/client/ui/common/
   useUndoRedo.ts      Head-based undo/redo via Automerge view()

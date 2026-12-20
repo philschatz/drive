@@ -257,6 +257,65 @@
   line-height: 24px;
 }
 
+/* Dropdown cells: a chevron at the right edge (room kept for it, so a
+   right-aligned value never runs under it). It is a button only on the
+   selected cell; elsewhere a muted hint that passes taps to the cell. */
+.datagrid-cell.has-dropdown > span {
+  padding-right: 20px;
+}
+.datagrid-dropdown-hint,
+.datagrid-dropdown-btn {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  color: var(--md-sys-color-on-surface-variant);
+}
+.datagrid-dropdown-hint {
+  opacity: 0.45;
+  pointer-events: none;
+}
+.datagrid-dropdown-btn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  z-index: 3;
+  color: var(--md-sys-color-primary);
+}
+.datagrid-dropdown-btn .material-symbols-outlined {
+  font-size: 20px;
+}
+/* The glyph is drawn, not written: the cell's text stays its value (for
+   find-in-page, and for anything reading the DOM). */
+.datagrid-dropdown-glyph::before {
+  content: 'arrow_drop_down';
+}
+/* The letters of a choice that the picker's filter matched. */
+.choice-hit {
+  color: var(--md-sys-color-primary);
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+/* A value in a dropdown cell that isn't one of its choices (it was pasted,
+   filled or computed — typing one is refused). */
+.datagrid-off-choice {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 0;
+  height: 0;
+  border-top: 7px solid var(--md-sys-color-error);
+  border-left: 7px solid transparent;
+  z-index: 3;
+}
+
 /* Accounting format: $ left-aligned, number right-aligned */
 .datagrid-cell-accounting {
   display: flex;

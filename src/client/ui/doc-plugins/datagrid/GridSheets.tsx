@@ -14,16 +14,51 @@ import { applyFormatToSelection } from './commands';
 import type { GridCommandContext, GridCommandsApi } from './commands';
 import type { DataGridDocMeta } from './useDataGridDoc';
 import type { DataGridCellFormat } from '../../../../shared/schemas/datagrid';
+import type { ValidationLists } from './hf-bridge';
+import { ChoicePickerSheet } from './ChoicePickerSheet';
+import { DataValidationSheet } from './DataValidationSheet';
+import { DataValidationEditor } from './DataValidationEditor';
+import {
+  formatA1Ranges, formatSourceRef,
+  type CellRange, type SheetIdLookup, type SheetLinesLookup,
+} from './data-validation';
 
 export type GridSelectionRange = { minCol: number; maxCol: number; minRow: number; maxRow: number } | null;
 export type GridSheetOrder = { id: string; name: string; hidden?: boolean }[];
 export type GridHeaderMenu = { kind: 'row' | 'col'; anchor: HTMLElement; page: HeaderMenuPage } | null;
+
+/** Which dropdown surface is open: a cell's choices, the sheet's list of
+ *  dropdowns, or one dropdown's editor (a freshly minted id for a new one). */
+export type DropdownUi =
+  | { kind: 'pick'; col: number; row: number; ruleId: string }
+  | { kind: 'list' }
+  | { kind: 'edit'; ruleId: string; newRanges: Record<string, CellRange> | null }
+  | null;
+
+/** Everything the dropdown sheets need, as one prop. */
+export interface GridDropdown {
+  ui: DropdownUi;
+  setUi: (ui: DropdownUi) => void;
+  /** Choices per rule id, as the HyperFormula worker last read them. */
+  lists: ValidationLists;
+  /** The value shown in the cell the picker is open on. */
+  pickCurrent: string;
+  /** Write a picked choice ('' = clear) into a cell. */
+  onPick: (col: number, row: number, value: string) => void;
+  /** Open a new dropdown over the selection. */
+  onAdd: () => void;
+  sheetName: (sheetId: string) => string | undefined;
+  sheetIdLookup: SheetIdLookup;
+  sheetLines: SheetLinesLookup;
+}
 
 /**
  * The stacked bottom sheets the datagrid can open (formatting, sheets, resize,
  * header menu, …). Pure pass-through — all open-state lives in DataGrid.
  */
 export function GridSheets(props: {
+  docId: string | undefined;
+  dropdown: GridDropdown;
   mutate: GridCommandContext['mutate'];
   commands: GridCommandsApi;
   commandCtxRef: { current: GridCommandContext | null };
@@ -77,7 +112,7 @@ export function GridSheets(props: {
   onInsertFunction: (name: string) => void;
 }) {
   const {
-    mutate, commands, commandCtxRef, canEdit, canEditRef,
+    docId, dropdown, mutate, commands, commandCtxRef, canEdit, canEditRef,
     currentSheet, currentSheetId, effectiveSheetId, meta,
     sheetOrder, visibleSheetIds, sortedRowIds, sortedColIds,
     visibleRowIds, visibleColIds, selectedCell, selectionRange, currentCellFormat,
@@ -107,6 +142,17 @@ export function GridSheets(props: {
         selectionRange={selectionRange}
         visibleRowIds={visibleRowIds}
         visibleColIds={visibleColIds}
+      />
+      <DropdownSheets
+        dropdown={dropdown}
+        docId={docId}
+        canEdit={canEdit}
+        mutate={mutate}
+        rules={currentSheet?.dataValidations}
+        sheetId={effectiveSheetId}
+        sortedRowIds={sortedRowIds}
+        sortedColIds={sortedColIds}
+        hasSelection={selectedCell !== null}
       />
       <FormulaInsertSheet
         open={formulaInsertOpen}
@@ -145,6 +191,7 @@ export function GridSheets(props: {
         }}
         onClear={() => commands.resolveById('clear-formatting').execute()}
         onOpenConditional={() => onOpenChangeCondFormat(true)}
+        onOpenDropdowns={() => dropdown.setUi({ kind: 'list' })}
         onOpenColor={onOpenChangeColor}
         onOpenNumberFormat={() => onOpenChangeNumFmt(true)}
         onOpenFontFamily={() => onOpenChangeFontFamily(true)}
@@ -220,6 +267,74 @@ export function GridSheets(props: {
           onSetFrozen={(kind, count) => {
             if (effectiveSheetId) applyFreezeCount(mutate, effectiveSheetId, kind, count);
           }}
+        />
+      )}
+    </>
+  );
+}
+
+/** The choice picker, the list of the sheet's dropdowns, and a dropdown's editor. */
+function DropdownSheets({
+  dropdown, docId, canEdit, mutate, rules, sheetId, sortedRowIds, sortedColIds, hasSelection,
+}: {
+  dropdown: GridDropdown;
+  docId: string | undefined;
+  canEdit: boolean;
+  mutate: GridCommandContext['mutate'];
+  rules: Record<string, any> | undefined;
+  sheetId: string | null;
+  sortedRowIds: string[];
+  sortedColIds: string[];
+  hasSelection: boolean;
+}) {
+  const { ui, setUi, lists, sheetName, sheetIdLookup, sheetLines } = dropdown;
+  const close = (open: boolean) => { if (!open) setUi(null); };
+  const pick = ui?.kind === 'pick' ? ui : null;
+  const edit = ui?.kind === 'edit' ? ui : null;
+  return (
+    <>
+      <ChoicePickerSheet
+        open={pick !== null}
+        onOpenChange={close}
+        choices={pick ? lists.get(pick.ruleId) ?? null : null}
+        current={dropdown.pickCurrent}
+        canEdit={canEdit}
+        onPick={(value) => { if (pick) dropdown.onPick(pick.col, pick.row, value); }}
+        onEditRule={canEdit && pick ? () => setUi({ kind: 'edit', ruleId: pick.ruleId, newRanges: null }) : undefined}
+      />
+      <DataValidationSheet
+        open={ui?.kind === 'list'}
+        onOpenChange={close}
+        rules={rules}
+        describe={(rule) => ({
+          cells: formatA1Ranges(rule.ranges, sortedRowIds, sortedColIds),
+          source: formatSourceRef(rule.source, sheetName, sheetLines),
+        })}
+        canEdit={canEdit}
+        canAdd={hasSelection}
+        onOpenRule={(ruleId) => setUi({ kind: 'edit', ruleId, newRanges: null })}
+        onAdd={dropdown.onAdd}
+      />
+      {/* Not an existing rule (deleted meanwhile, perhaps by a peer) and not a
+          new one: there is nothing left to edit. */}
+      {edit && sheetId && (edit.newRanges || rules?.[edit.ruleId]) && (
+        <DataValidationEditor
+          // A different rule is a different item: fresh panes and drafts.
+          key={edit.ruleId}
+          open
+          docId={docId}
+          sheetId={sheetId}
+          ruleId={edit.ruleId}
+          rule={rules?.[edit.ruleId]}
+          newRanges={edit.newRanges}
+          sortedRowIds={sortedRowIds}
+          sortedColIds={sortedColIds}
+          sheetName={sheetName}
+          sheetIdLookup={sheetIdLookup}
+          sheetLines={sheetLines}
+          canEdit={canEdit}
+          mutate={mutate}
+          onClose={() => setUi(null)}
         />
       )}
     </>

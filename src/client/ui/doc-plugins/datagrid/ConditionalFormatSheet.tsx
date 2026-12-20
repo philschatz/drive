@@ -4,7 +4,8 @@ import { Label } from '@/components/ui/label';
 import { MdTextField } from '@/components/ui/md-text-field';
 import { MdSelect } from '@/components/ui/md-select';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
-import { colIndexToLetter, letterToColIndex, shortId } from './helpers';
+import { shortId } from './helpers';
+import { formatA1Ranges, parseA1Ranges as parseA1RangesShared } from './data-validation';
 import type { ConditionalFormatRule, ConditionalFormatRange, DataGridCellFormat } from '../../../../shared/schemas/datagrid';
 
 // ============================================================
@@ -103,47 +104,11 @@ export function ConditionalFormatSheet({
     return false;
   }, [selectedCell, selectionRange, visibleRowIds, visibleColIds, sortedRowIds, sortedColIds]);
 
-  const rangeToA1 = (rule: ConditionalFormatRule): string => {
-    return Object.values(rule.ranges).map(range => {
-      const rStart = sortedRowIds.indexOf(range.rangeRowStart);
-      const rEnd = sortedRowIds.indexOf(range.rangeRowEnd);
-      const cStart = sortedColIds.indexOf(range.rangeColStart);
-      const cEnd = sortedColIds.indexOf(range.rangeColEnd);
-      if (rStart === -1 || rEnd === -1 || cStart === -1 || cEnd === -1) return '?';
-      return `${colIndexToLetter(cStart)}${rStart + 1}:${colIndexToLetter(cEnd)}${rEnd + 1}`;
-    }).join(', ');
-  };
+  const rangeToA1 = (rule: ConditionalFormatRule): string =>
+    formatA1Ranges(rule.ranges, sortedRowIds, sortedColIds);
 
-  const parseA1Ranges = (text: string): Record<string, ConditionalFormatRange> | null => {
-    const segments = text.split(',').map(s => s.trim()).filter(Boolean);
-    if (segments.length === 0) return null;
-
-    const ranges: Record<string, ConditionalFormatRange> = {};
-    for (const seg of segments) {
-      const m = seg.match(/^([A-Z]+)(\d+):([A-Z]+)(\d+)$/i);
-      if (!m) return null;
-      const c0 = letterToColIndex(m[1].toUpperCase());
-      const r0 = parseInt(m[2], 10) - 1;
-      const c1 = letterToColIndex(m[3].toUpperCase());
-      const r1 = parseInt(m[4], 10) - 1;
-      if (r0 < 0 || r1 < 0 || c0 < 0 || c1 < 0) return null;
-      // Normalize order so a reversed range (e.g. "C10:A1") still matches cells —
-      // containment tests require start <= idx <= end.
-      const rowStart = Math.min(r0, r1);
-      const rowEnd = Math.max(r0, r1);
-      const colStart = Math.min(c0, c1);
-      const colEnd = Math.max(c0, c1);
-      if (rowStart >= sortedRowIds.length || rowEnd >= sortedRowIds.length) return null;
-      if (colStart >= sortedColIds.length || colEnd >= sortedColIds.length) return null;
-      ranges[shortId()] = {
-        rangeRowStart: sortedRowIds[rowStart],
-        rangeRowEnd: sortedRowIds[rowEnd],
-        rangeColStart: sortedColIds[colStart],
-        rangeColEnd: sortedColIds[colEnd],
-      };
-    }
-    return Object.keys(ranges).length > 0 ? ranges : null;
-  };
+  const parseA1Ranges = (text: string): Record<string, ConditionalFormatRange> | null =>
+    parseA1RangesShared(text, sortedRowIds, sortedColIds);
 
   const startEdit = (id: string) => {
     const rule = rules?.[id];

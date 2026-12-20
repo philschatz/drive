@@ -72,7 +72,7 @@ function ColorButton({
 
 /**
  * Text-formatting bottom sheet (focus mode): font, size, styles, colors,
- * alignment, number formats, conditional formatting, clear. Applies each
+ * alignment, number formats, conditional formatting, dropdowns, clear. Applies each
  * change to the current selection immediately and stays open — formatting is
  * iterative; dismissing the sheet is the "done" gesture.
  */
@@ -83,6 +83,7 @@ export function FormatSheet({
   onApply,
   onClear,
   onOpenConditional,
+  onOpenDropdowns,
   onOpenColor,
   onOpenNumberFormat,
   onOpenFontFamily,
@@ -95,6 +96,8 @@ export function FormatSheet({
   onApply: (patch: Partial<DataGridCellFormat>) => void;
   onClear: () => void;
   onOpenConditional: () => void;
+  /** Open the list of this sheet's dropdowns. */
+  onOpenDropdowns: () => void;
   /** Open the colour-only sheet for text or fill. */
   onOpenColor: (target: ColorTarget) => void;
   /** Open the number-format picker (a sibling sheet, so this one stays open). */
@@ -203,6 +206,10 @@ export function FormatSheet({
           <md-list-item type="button" onClick={() => { onOpenChange(false); onOpenConditional(); }}>
             <md-icon slot="start">auto_awesome</md-icon>
             <div slot="headline">Conditional formatting</div>
+          </md-list-item>
+          <md-list-item type="button" data-testid="dropdowns-row" onClick={() => { onOpenChange(false); onOpenDropdowns(); }}>
+            <md-icon slot="start">arrow_drop_down_circle</md-icon>
+            <div slot="headline">Dropdowns</div>
           </md-list-item>
           <md-list-item type="button" onClick={() => { onClear(); }}>
             <md-icon slot="start">format_clear</md-icon>

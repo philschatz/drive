@@ -625,6 +625,29 @@ describe('parseFormula', () => {
       expect(ast.body).toMatchObject({ type: 'unary', operator: '-' });
     });
 
+    // The importer creates every row/column a formula names, so a name read as a
+    // column (PASTMONTH = column 3,355,378,084,976) made it mint ids for minutes
+    // and send a 242 MB change.
+    it('reads an unquoted reference to a missing sheet as #REF!, not as a column', () => {
+      const asked: number[] = [];
+      const ast = parseFormula(
+        '=TEXT(PastMonth2!$H$1,"mmm")&Gone!A1:B2',
+        0, 0, lookupRow, (idx) => { asked.push(idx); return lookupCol(idx); }, lookupSheetId,
+      );
+      expect(asked).toEqual([]);
+      expect(serialize(ast)).toBe('=TEXT(#REF!,"mmm")&#REF!');
+    });
+
+    it('never reads a name as a cell reference', () => {
+      const asked: number[] = [];
+      const col = (idx: number) => { asked.push(idx); return lookupCol(idx); };
+      // A named range, a column past ZZZ, and a reference hiding inside a name.
+      for (const f of ['=SUM(Total2024)', '=ABCD1', '=PARC2+1', '=Data_A1']) {
+        expect(() => parseFormula(f, 0, 0, lookupRow, col, lookupSheetId)).toThrow(FormulaParseError);
+      }
+      expect(asked).toEqual([]);
+    });
+
     it('parses cross-sheet SUMIFS when sheet is not found (emits #REF!)', () => {
       const noSheet = (_name: string) => undefined;
       const ast = parseFormula(

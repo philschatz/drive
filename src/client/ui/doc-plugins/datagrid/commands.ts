@@ -7,7 +7,7 @@ import {
   getEffectiveRange, type ClipboardEntry, type CellRange,
 } from './clipboard';
 import type { DataGridDocument, DataGridCellFormat } from '../../../../shared/schemas/datagrid';
-import { applyFreezeCount } from './sheet-actions';
+import { applyFreezeCount, deleteLinesChange } from './sheet-actions';
 import { toggleFormat, type ToggleableFormatKey } from './formatting';
 import { createLogger } from '../../../../shared/logger';
 
@@ -73,6 +73,8 @@ export interface GridCommandState {
   contextScope: { type: 'row' | 'col' | 'cell'; indices: number[] } | null;
   /** Format of the currently selected cell (for toggle state). */
   currentCellFormat?: DataGridCellFormat;
+  /** The selected cell is under a dropdown (`sheet.dataValidations`). */
+  selectedHasDropdown?: boolean;
 }
 
 /** Commands that stay enabled on a read-only grid. */
@@ -123,6 +125,10 @@ export interface GridCommandContext {
   onPasteShortcut?: () => void;
   /** Open the row-height / column-width sheet for the current selection. */
   openResizeSheet?: (kind: 'row' | 'col') => void;
+  /** Open the selected cell's dropdown rule, or a new one over the selection. */
+  openDropdownEditor?: () => void;
+  /** Open the selected cell's choices. */
+  openChoicePicker?: () => void;
   formatCache?: Map<string, DataGridCellFormat>;
 }
 
@@ -143,6 +149,12 @@ export interface GridCommand {
   toggle?: { isChecked(state: GridCommandState): boolean };
   isEnabled(state: GridCommandState): boolean;
   execute(state: GridCommandState, ctx: GridCommandContext): void;
+  /**
+   * Its shortcuts apply only while it is enabled, so elsewhere the keys keep
+   * their usual meaning (Alt+Down picks a choice on a dropdown cell and moves
+   * down anywhere else). Other commands swallow their keys even when disabled.
+   */
+  keysOnlyWhenEnabled?: boolean;
 }
 
 export type SlotId = 'cell-ctx' | 'row-ctx' | 'col-ctx';
@@ -867,19 +879,9 @@ function linePlugin(cfg: LineAxisConfig): GridPlugin {
             isRow ? new Set() : deletedSet,
             sortedRowIds, sortedColIds,
           );
-          ctx.mutate((d, currentSheetId, axis, rewrites: Record<string, string>, idsToDelete) => {
-            const ms = d.sheets[currentSheetId];
-            const map = axis === 'row' ? ms.rows : ms.columns;
-            for (const [key, newVal] of Object.entries(rewrites)) {
-              if (ms.cells[key] && ms.cells[key].value !== newVal) ms.cells[key].value = newVal;
-            }
-            for (const id of idsToDelete) {
-              delete map[id];
-              for (const key of Object.keys(ms.cells)) {
-                if (axis === 'row' ? key.startsWith(`${id}:`) : key.endsWith(`:${id}`)) delete ms.cells[key];
-              }
-            }
-          }, [currentSheetId, axis, rewrites, idsToDelete]);
+          ctx.mutate(deleteLinesChange, [
+            currentSheetId, axis, rewrites, idsToDelete, isRow ? sortedRowIds : sortedColIds,
+          ]);
           lineSetSelected(axis, ctx, new Set());
           setContextMenu(null);
         },
@@ -1201,15 +1203,42 @@ const formattingPlugin: GridPlugin = {
 };
 
 // ============================================================
-// Visibility & Freeze plugin
+// Dropdown plugin — the cell's choices, and the rule behind them
 // ============================================================
+
+const dropdownPlugin: GridPlugin = {
+  id: 'dropdown',
+  commands: [
+    {
+      id: 'edit-dropdown',
+      defaultLabel: s => (s.selectedHasDropdown ? 'Edit dropdown…' : 'Dropdown…'),
+      icon: 'arrow_drop_down_circle',
+      isEnabled: s => s.hasSelection,
+      execute: (_, ctx) => ctx.openDropdownEditor?.(),
+    },
+    {
+      id: 'pick-choice',
+      defaultLabel: 'Choose a value',
+      icon: 'arrow_drop_down',
+      shortcuts: [{ key: 'ArrowDown', alt: true, mod: false }],
+      keysOnlyWhenEnabled: true,
+      isEnabled: s => !!s.selectedHasDropdown,
+      execute: (_, ctx) => ctx.openChoicePicker?.(),
+    },
+  ],
+  slots: {
+    'cell-ctx': [
+      { kind: 'command', id: 'edit-dropdown' },
+    ],
+  },
+};
 
 
 // ============================================================
 // Registry (built once at module load — plugins are static)
 // ============================================================
 
-const ALL_PLUGINS: GridPlugin[] = [historyPlugin, clipboardPlugin, rowPlugin, columnPlugin, formattingPlugin];
+const ALL_PLUGINS: GridPlugin[] = [historyPlugin, clipboardPlugin, rowPlugin, columnPlugin, formattingPlugin, dropdownPlugin];
 
 const COMMAND_REGISTRY = new Map<string, GridCommand>();
 for (const plugin of ALL_PLUGINS) {
@@ -1483,6 +1512,7 @@ export function useGridCommands(
   function dispatchKey(e: KeyboardEvent, isMod: boolean): boolean {
     for (const cmd of KEY_COMMANDS) {
       if (!state.canEdit && !READ_ONLY_COMMANDS.has(cmd.id)) continue;
+      if (cmd.keysOnlyWhenEnabled && !cmd.isEnabled(state)) continue;
       for (const shortcut of cmd.shortcuts!) {
         if (matchShortcut(e, isMod, shortcut)) {
           // Paste is the one shortcut handled indirectly, for two reasons.

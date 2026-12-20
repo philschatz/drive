@@ -2,7 +2,7 @@ import { useCallback, useEffect } from 'preact/hooks';
 import type { Dispatch, StateUpdater } from 'preact/hooks';
 import { subscribeQuery } from '../../worker-api';
 import { createHfBridge } from './hf-bridge';
-import type { HfBridge, MCResults, CondFormatResults } from './hf-bridge';
+import type { HfBridge, MCResults, CondFormatResults, ValidationLists } from './hf-bridge';
 import { sortedEntries } from './helpers';
 
 // Lightweight metadata query — returns doc name and each sheet's name/index/hidden plus row/col ordering (no cell data)
@@ -25,6 +25,8 @@ export type DataGridDocRefs = {
   errorMessagesRef: { current: Map<string, string> };
   spillTargetsRef: { current: Set<string> };
   condFormatResultsRef: { current: CondFormatResults | null };
+  /** ruleId → choices, from the worker (sheet.dataValidations). */
+  validationListsRef: { current: ValidationLists };
   activeSheetRef: { current: any };
   activeSheetUnsubRef: { current: (() => void) | null };
   docMetaRef: { current: DataGridDocMeta | null };
@@ -52,7 +54,7 @@ export function useDataGridDoc(opts: {
   const { setCurrentSheetId, setRawDoc, setGridName, setMcResults, setTick } = opts;
   const {
     hfBridgeRef, computedValuesRef, errorMessagesRef, spillTargetsRef,
-    condFormatResultsRef, activeSheetRef, activeSheetUnsubRef, docMetaRef,
+    condFormatResultsRef, validationListsRef, activeSheetRef, activeSheetUnsubRef, docMetaRef,
   } = opts.refs;
 
   // Swap the active sheet subscription. Shared by the initial load and the
@@ -86,6 +88,10 @@ export function useDataGridDoc(opts: {
     });
     const unsubCF = bridge.onCondFormatResults((results) => {
       condFormatResultsRef.current = results;
+      if (mounted) setTick(t => t + 1);
+    });
+    const unsubDV = bridge.onValidationLists((lists) => {
+      validationListsRef.current = lists;
       if (mounted) setTick(t => t + 1);
     });
 
@@ -123,6 +129,7 @@ export function useDataGridDoc(opts: {
       unsubValues();
       unsubMC();
       unsubCF();
+      unsubDV();
       bridge.destroy();
       hfBridgeRef.current = null;
     };

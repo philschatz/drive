@@ -397,7 +397,7 @@ describe('linePlugin factory', () => {
       'cut', 'copy', 'paste',
       null, 'insert-row-above',
       'insert-col-left', null, 'delete-rows', 'delete-cols',
-      null, 'clear-formatting',
+      null, 'clear-formatting', 'edit-dropdown',
     ]);
   });
 
@@ -501,5 +501,67 @@ describe('dispatchKey: paste', () => {
     expect(handled).toBe(false);
     expect(onPasteShortcut).not.toHaveBeenCalled();
     expect(doc.sheets.s1.cells['r1:c1']).toBeUndefined();
+  });
+});
+
+// ── Dropdowns: Alt+Down picks a choice, and only on a dropdown cell ────────
+
+describe('dropdown commands', () => {
+  const altDown = () => {
+    let prevented = false;
+    return {
+      event: {
+        key: 'ArrowDown', shiftKey: false, altKey: true, ctrlKey: false, metaKey: false,
+        preventDefault() { prevented = true; },
+      } as unknown as KeyboardEvent,
+      wasPrevented: () => prevented,
+    };
+  };
+  const harness = (selectedHasDropdown: boolean) => {
+    const h = makeHarness({
+      rows: [{ id: 'r0', index: 1 }],
+      cols: [{ id: 'c0', index: 1 }],
+      selectedCell: [0, 0],
+    });
+    h.state.canEdit = true;
+    h.state.selectedHasDropdown = selectedHasDropdown;
+    const openChoicePicker = jest.fn();
+    const openDropdownEditor = jest.fn();
+    Object.assign(h.ctx, { openChoicePicker, openDropdownEditor });
+    return { ...h, openChoicePicker, openDropdownEditor };
+  };
+
+  it('Alt+Down opens the picker on a dropdown cell', () => {
+    const { state, ctx, openChoicePicker } = harness(true);
+    const { event, wasPrevented } = altDown();
+    expect(useGridCommands(state, ctx).dispatchKey(event, false)).toBe(true);
+    expect(openChoicePicker).toHaveBeenCalledTimes(1);
+    expect(wasPrevented()).toBe(true);
+  });
+
+  it('Alt+Down is left alone elsewhere, so it still moves down', () => {
+    const { state, ctx, openChoicePicker } = harness(false);
+    const { event, wasPrevented } = altDown();
+    expect(useGridCommands(state, ctx).dispatchKey(event, false)).toBe(false);
+    expect(openChoicePicker).not.toHaveBeenCalled();
+    expect(wasPrevented()).toBe(false);
+  });
+
+  it('the context-menu entry names what it will do, and opens the editor', () => {
+    for (const has of [false, true]) {
+      const { state, ctx, openDropdownEditor } = harness(has);
+      const entry = useGridCommands(state, ctx).resolveById('edit-dropdown');
+      expect(entry.label).toBe(has ? 'Edit dropdown…' : 'Dropdown…');
+      entry.execute();
+      expect(openDropdownEditor).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('read-only: no picker from the keyboard, no editor from the menu', () => {
+    const { state, ctx, openChoicePicker } = harness(true);
+    state.canEdit = false;
+    expect(useGridCommands(state, ctx).dispatchKey(altDown().event, false)).toBe(false);
+    expect(openChoicePicker).not.toHaveBeenCalled();
+    expect(useGridCommands(state, ctx).resolveById('edit-dropdown').isEnabled).toBe(false);
   });
 });

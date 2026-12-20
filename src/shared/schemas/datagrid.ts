@@ -77,6 +77,23 @@ export interface ConditionalFormatRule {
   format: DataGridCellFormat;
 }
 
+/**
+ * A dropdown: the cells in `ranges` offer the values of the cells in `source`
+ * (computed values, a spilled array included) as their choices, and a typed
+ * value that is not one of them is refused. This is the one kind of data
+ * validation drive supports — a list read from a range, as Google Sheets
+ * exports "Dropdown (from a range)". Both ranges are stored as row/column ids,
+ * like every other range in the document, so inserting or moving lines keeps
+ * them on the same cells.
+ */
+export interface DataValidationRule {
+  /** Higher wins where two rules cover the same cell (as conditional formats). */
+  index: number;
+  ranges: Record<string, ConditionalFormatRange>;
+  /** The cells whose values are the choices; may be on another sheet. */
+  source: ConditionalFormatRange & { sheetId: string };
+}
+
 export interface DataGridSheet {
   '@type': 'Sheet';
   name: string;
@@ -91,6 +108,7 @@ export interface DataGridSheet {
   cells: Record<string, DataGridCell>;
   formats?: Record<string, FormatRange>;
   conditionalFormats?: Record<string, ConditionalFormatRule>;
+  dataValidations?: Record<string, DataValidationRule>;
 }
 
 export interface DataGridDocument {
@@ -169,6 +187,18 @@ const conditionalFormatRuleSchema = obj({
   format: dataGridCellFormatSchema,
 });
 
+const dataValidationRuleSchema = obj({
+  index: num({ min: 0 }),
+  ranges: record(conditionalFormatRangeSchema),
+  source: obj({
+    sheetId: str({ pattern: DATAGRID_ID_RE }),
+    rangeRowStart: str(),
+    rangeRowEnd: str(),
+    rangeColStart: str(),
+    rangeColEnd: str(),
+  }),
+});
+
 const dataGridSheetSchema = obj({
   '@type': str({ enum: ['Sheet'] }),
   name: str(),
@@ -181,6 +211,7 @@ const dataGridSheetSchema = obj({
   cells: record(dataGridCellSchema),
   formats: record(formatRangeSchema, { optional: true }),
   conditionalFormats: record(conditionalFormatRuleSchema, { optional: true }),
+  dataValidations: record(dataValidationRuleSchema, { optional: true }),
 });
 
 export const dataGridDocumentSchema = obj({
@@ -221,6 +252,31 @@ function checkSheetDependencies(
       if (ranges) {
         for (const [rangeId, range] of Object.entries(ranges)) {
           validateRangeIds(range, `${id}.ranges.${rangeId}`, rows, columns, [...pathPrefix, 'conditionalFormats'], errors);
+        }
+      }
+    }
+  }
+
+  const dataValidations = sheet.dataValidations;
+  if (dataValidations) {
+    for (const [id, rule] of Object.entries(dataValidations) as [string, any][]) {
+      const rulePath = [...pathPrefix, 'dataValidations'];
+      if (rule?.ranges) {
+        for (const [rangeId, range] of Object.entries(rule.ranges)) {
+          validateRangeIds(range, `${id}.ranges.${rangeId}`, rows, columns, rulePath, errors);
+        }
+      }
+      const source = rule?.source;
+      if (source && typeof source.sheetId === 'string') {
+        const target = allSheets[source.sheetId];
+        if (!allSheetIds.has(source.sheetId) || !target?.rows || !target?.columns) {
+          errors.push({
+            path: [...rulePath, id, 'source', 'sheetId'],
+            message: `Dropdown source references non-existent sheet "${source.sheetId}"`,
+            kind: 'dependency',
+          });
+        } else {
+          validateRangeIds(source, `${id}.source`, target.rows, target.columns, rulePath, errors);
         }
       }
     }

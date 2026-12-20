@@ -6,7 +6,64 @@
 
 import { createDoc, updateDoc } from '../worker-api';
 import { a1ToInternal } from '@/doc-plugins/datagrid/helpers';
+import { parseA1Range, splitSheetRef, type A1Bounds } from '@/doc-plugins/datagrid/data-validation';
 import type { ImportProgress } from './import-docs';
+
+/** A dropdown's source may name rows past the end of its sheet (Google writes
+ *  `$A$2:$A$1000` for a 377-row sheet: its grid had 1,000 rows). Those rows are
+ *  created, so a list that grows stays inside the source — but only this many
+ *  past the sheet's last line; beyond that the source is cut at the sheet's end. */
+const MAX_SOURCE_LINES_ADDED = 5000;
+
+/**
+ * Merge cell positions into as few rectangles as runs allow: each row's
+ * consecutive columns become a span, then identical spans on consecutive rows
+ * stack. Positions may come in any order.
+ */
+export function coalesceRects(positions: { r: number; c: number }[]): A1Bounds[] {
+  if (positions.length === 0) return [];
+  const sorted = [...positions].sort((a, b) => a.r - b.r || a.c - b.c);
+  const spans: { r: number; c0: number; c1: number }[] = [];
+  let cur = { r: sorted[0].r, c0: sorted[0].c, c1: sorted[0].c };
+  for (let i = 1; i < sorted.length; i++) {
+    const p = sorted[i];
+    if (p.r === cur.r && p.c === cur.c1 + 1) cur.c1 = p.c;
+    else if (!(p.r === cur.r && p.c === cur.c1)) { spans.push(cur); cur = { r: p.r, c0: p.c, c1: p.c }; }
+  }
+  spans.push(cur);
+  const rects: A1Bounds[] = [];
+  for (const span of spans) {
+    const prev = rects[rects.length - 1];
+    if (prev && prev.c0 === span.c0 && prev.c1 === span.c1 && prev.r1 + 1 === span.r) prev.r1 = span.r;
+    else rects.push({ r0: span.r, r1: span.r, c0: span.c0, c1: span.c1 });
+  }
+  return rects;
+}
+
+/**
+ * An ExcelJS cell value as the text the grid stores, or null for nothing.
+ * Handles the object forms ExcelJS uses — a formula's cached `result`, an error
+ * (`{ error: '#N/A' }`), rich text and a hyperlink (`{ text, hyperlink }`) —
+ * which `String()` would turn into "[object Object]".
+ */
+export function cellText(val: any): string | null {
+  if (val == null || val === '') return null;
+  if (val instanceof Date) {
+    const mm = String(val.getMonth() + 1).padStart(2, '0');
+    const dd = String(val.getDate()).padStart(2, '0');
+    return `${mm}/${dd}/${val.getFullYear()}`;
+  }
+  if (typeof val === 'object') {
+    if ('error' in val) return val.error != null ? String(val.error) : null;
+    if ('result' in val) return cellText(val.result);
+    if (Array.isArray(val.richText)) return val.richText.map((run: any) => run?.text ?? '').join('') || null;
+    if ('text' in val) return cellText(val.text);
+    if (typeof val.hyperlink === 'string') return val.hyperlink;
+    return null;
+  }
+  const s = String(val);
+  return s === '' ? null : s;
+}
 
 /** Google Sheets wraps functions unsupported by Excel as
  *  IFERROR(__xludf.DUMMYFUNCTION("REAL_FORMULA"),"fallback").
@@ -56,6 +113,8 @@ export async function importXlsxFile(
   await wb.xlsx.load(buffer);
 
   const sheetNameToId = new Map<string, string>();
+  /** Excel sheet names are case-insensitive. */
+  const sheetIdByName = (n: string) => sheetNameToId.get(n) ?? [...sheetNameToId].find(([k]) => k.toLowerCase() === n.toLowerCase())?.[1];
   const sheetIdToRowColIds = new Map<string, {
     rowIds: string[]; colIds: string[];
     onMissingRow: (idx: number) => string;
@@ -63,8 +122,9 @@ export async function importXlsxFile(
   }>();
   const sheetDefs: {
     sheetId: string; sheetName: string; hidden: boolean;
-    columns: Record<string, { index: number; width?: number; hidden?: boolean; frozen?: boolean }>;
-    rowsMap: Record<string, { index: number; hidden?: boolean; frozen?: boolean }>;
+    frozenRows: number; frozenCols: number;
+    columns: Record<string, { index: number; width?: number; hidden?: boolean }>;
+    rowsMap: Record<string, { index: number; hidden?: boolean }>;
     colIds: string[]; rowIds: string[];
     rows2d: any[][]; ws: any;
   }[] = [];
@@ -76,26 +136,34 @@ export async function importXlsxFile(
 
     // Build 2D row data from ExcelJS
     const rows2d: any[][] = [];
+    // The sheet ends at its last row holding a cell (a value or just a style) or
+    // hidden. ExcelJS's rowCount is the last <row> element instead, and a Google
+    // export can end in a bare one at row 1,048,576 carrying only a height (which
+    // isn't imported): a million empty rows, written as one change the engine
+    // can't finish.
+    let lastRow = 0;
     ws.eachRow({ includeEmpty: true }, (row, rowNumber) => {
       const rowData: any[] = [];
       row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
         rowData[colNumber - 1] = cell.value;
       });
+      if (rowData.length > 0 || row.hidden) lastRow = rowNumber;
       rows2d[rowNumber - 1] = rowData;
     });
+    rows2d.length = lastRow;
     // Fill any gaps (eachRow skips fully empty rows)
-    const rowCount = ws.rowCount || Math.max(rows2d.length, 1);
+    const rowCount = Math.max(lastRow, 1);
     for (let i = 0; i < rowCount; i++) {
       if (!rows2d[i]) rows2d[i] = [];
     }
 
     const colCount = Math.max(ws.columnCount || 0, rows2d.reduce((max, row) => Math.max(max, row?.length || 0), 0), 1);
-    const columns: Record<string, { index: number; width?: number; hidden?: boolean; frozen?: boolean }> = {};
+    const columns: Record<string, { index: number; width?: number; hidden?: boolean }> = {};
     const colIds: string[] = [];
     for (let c = 0; c < colCount; c++) {
       const cid = sid();
       colIds.push(cid);
-      const col: { index: number; width?: number; hidden?: boolean; frozen?: boolean } = { index: c + 1 };
+      const col: { index: number; width?: number; hidden?: boolean } = { index: c + 1 };
       const wsCol = ws.getColumn(c + 1);
       if (wsCol?.hidden) col.hidden = true;
       // ExcelJS width is in characters; convert to pixels (~7px per character + 12px padding)
@@ -103,25 +171,25 @@ export async function importXlsxFile(
       columns[cid] = col;
     }
 
-    const rowsMap: Record<string, { index: number; hidden?: boolean; frozen?: boolean }> = {};
+    const rowsMap: Record<string, { index: number; hidden?: boolean }> = {};
     const rowIds: string[] = [];
     for (let r = 0; r < rowCount; r++) {
       const rid = sid();
       rowIds.push(rid);
-      const row: { index: number; hidden?: boolean; frozen?: boolean } = { index: r + 1 };
+      const row: { index: number; hidden?: boolean } = { index: r + 1 };
       const wsRow = ws.getRow(r + 1);
       if (wsRow?.hidden) row.hidden = true;
       rowsMap[rid] = row;
     }
 
-    // Import frozen pane information
+    // Frozen panes. xlsx counts every line above/left of the split; the sheet's
+    // `frozenRows`/`frozenCols` count *visible* lines, so hidden ones are left out.
     const frozenView = Array.isArray(ws.views) && ws.views.find((v: any) => v.state === 'frozen') as any;
-    if (frozenView) {
-      const xSplit: number = typeof frozenView.xSplit === 'number' ? frozenView.xSplit : 0;
-      const ySplit: number = typeof frozenView.ySplit === 'number' ? frozenView.ySplit : 0;
-      for (let c = 0; c < xSplit && c < colIds.length; c++) columns[colIds[c]].frozen = true;
-      for (let r = 0; r < ySplit && r < rowIds.length; r++) rowsMap[rowIds[r]].frozen = true;
-    }
+    const split = (n: unknown) => (typeof n === 'number' && n > 0 ? Math.floor(n) : 0);
+    const frozenRows = frozenView
+      ? rowIds.slice(0, split(frozenView.ySplit)).filter(id => !rowsMap[id].hidden).length : 0;
+    const frozenCols = frozenView
+      ? colIds.slice(0, split(frozenView.xSplit)).filter(id => !columns[id].hidden).length : 0;
 
     const sheetHidden = ws.state === 'hidden' || ws.state === 'veryHidden';
     const onMissingRow = (idx: number) => {
@@ -141,10 +209,10 @@ export async function importXlsxFile(
       return colIds[idx];
     };
     sheetIdToRowColIds.set(sheetId, { rowIds, colIds, onMissingRow, onMissingCol });
-    sheetDefs.push({ sheetId, sheetName, hidden: sheetHidden, columns, rowsMap, colIds, rowIds, rows2d, ws });
+    sheetDefs.push({ sheetId, sheetName, hidden: sheetHidden, frozenRows, frozenCols, columns, rowsMap, colIds, rowIds, rows2d, ws });
   }
 
-  const lookupSheetId = (n: string) => sheetNameToId.get(n);
+  const lookupSheetId = (n: string) => sheetIdByName(n);
   const lookupSheetRowColIds = (id: string) => sheetIdToRowColIds.get(id);
 
   const totalRows = sheetDefs.reduce((sum, sd) => sum + sd.rows2d.length, 0);
@@ -200,18 +268,68 @@ export async function importXlsxFile(
     };
   };
 
+  /**
+   * A sheet's dropdowns. ExcelJS hands back one entry per cell, every cell of
+   * one `<dataValidation>` sharing the same object, so the rules are regrouped
+   * by identity and their cells merged back into ranges. Only a list read from
+   * a range (`[Sheet!]A2:A9`) is a dropdown here — what Google Sheets exports
+   * for "Dropdown (from a range)"; any other validation is skipped.
+   */
+  const importDropdowns = (ws: any, sheetId: string): Record<string, any> => {
+    const model = ws.dataValidations?.model as Record<string, any> | undefined;
+    if (!model) return {};
+    const groups = new Map<object, { r: number; c: number }[]>();
+    for (const [addr, dv] of Object.entries(model)) {
+      if (!dv || typeof dv !== 'object' || dv.type !== 'list') continue;
+      const at = parseA1Range(addr);
+      if (!at) continue;
+      let cells = groups.get(dv);
+      if (!cells) { cells = []; groups.set(dv, cells); }
+      for (let r = at.r0; r <= at.r1; r++) for (let c = at.c0; c <= at.c1; c++) cells.push({ r, c });
+    }
+    const own = sheetIdToRowColIds.get(sheetId)!;
+    const rules: Record<string, any> = {};
+    let index = 1;
+    for (const [dv, cells] of groups) {
+      const ref = splitSheetRef(String((dv as any).formulae?.[0] ?? ''));
+      if (!ref) continue;
+      const srcSheetId = ref.sheetName === null ? sheetId : sheetIdByName(ref.sheetName);
+      const at = parseA1Range(ref.ref);
+      const lines = srcSheetId ? sheetIdToRowColIds.get(srcSheetId) : undefined;
+      if (!srcSheetId || !at || !lines) continue;
+      const r1 = Math.min(at.r1, Math.max(lines.rowIds.length - 1, at.r0) + MAX_SOURCE_LINES_ADDED);
+      const c1 = Math.min(at.c1, Math.max(lines.colIds.length - 1, at.c0) + MAX_SOURCE_LINES_ADDED);
+      const source = {
+        sheetId: srcSheetId,
+        rangeRowStart: lines.onMissingRow(at.r0), rangeRowEnd: lines.onMissingRow(r1),
+        rangeColStart: lines.onMissingCol(at.c0), rangeColEnd: lines.onMissingCol(c1),
+      };
+      const ranges: Record<string, any> = {};
+      for (const b of coalesceRects(cells)) {
+        ranges[sid()] = {
+          rangeRowStart: own.onMissingRow(b.r0), rangeRowEnd: own.onMissingRow(b.r1),
+          rangeColStart: own.onMissingCol(b.c0), rangeColEnd: own.onMissingCol(b.c1),
+        };
+      }
+      rules[sid()] = { index: index++, ranges, source };
+    }
+    return rules;
+  };
+
   // Parse each sheet and stream directly into the document
   for (let si = 0; si < sheetDefs.length; si++) {
     const { sheetId, sheetName, columns, rowsMap, colIds, rowIds, rows2d, ws } = sheetDefs[si];
     const processedRowsBefore = processedRows;
 
-    const { hidden } = sheetDefs[si];
+    const { hidden, frozenRows, frozenCols } = sheetDefs[si];
     await updateDoc(
       docId,
       (d, sid, sheet) => { (d as any).sheets[sid] = sheet; },
       sheetId, {
       '@type': 'Sheet', name: sheetName, index: si + 1,
       ...(hidden ? { hidden: true } : {}),
+      ...(frozenRows > 0 ? { frozenRows } : {}),
+      ...(frozenCols > 0 ? { frozenCols } : {}),
       columns, rows: rowsMap, cells: {},
     },
     );
@@ -221,6 +339,12 @@ export async function importXlsxFile(
     const cellFormats: { r: number; c: number; fmt: Record<string, any> }[] = [];
     let cellBatch: Record<string, { value: string }> = {};
     let batchCount = 0;
+    // An array formula's other cells hold the cached result of its spill; the
+    // formula recomputes them, and a stored value there would block the spill.
+    // Row-major order meets each formula (its range's top-left) before them.
+    const spills: A1Bounds[] = [];
+    const inSpill = (r: number, c: number) =>
+      spills.some(b => r >= b.r0 && r <= b.r1 && c >= b.c0 && c <= b.c1 && !(r === b.r0 && c === b.c0));
 
     for (let r = 0; r < rows2d.length; r++) {
       const row = rows2d[r];
@@ -259,6 +383,10 @@ export async function importXlsxFile(
         const formula = cell.formula || cell.sharedFormula;
         const val = row[c];
         if (formula) {
+          if (val && typeof val === 'object' && val.shareType === 'array' && typeof val.ref === 'string') {
+            const b = parseA1Range(val.ref);
+            if (b) spills.push(b);
+          }
           const unwrapped = unwrapDummyFunction(formula);
           if (/^"[^"]*"$/.test(unwrapped)) continue;
           let stored: string;
@@ -266,25 +394,14 @@ export async function importXlsxFile(
             const sheetLookup = sheetIdToRowColIds.get(sheetId)!;
             stored = a1ToInternal('=' + unwrapped, r, c, rowIds, colIds, lookupSheetId, lookupSheetRowColIds, sheetLookup.onMissingRow, sheetLookup.onMissingCol);
           } catch {
-            stored = val != null ? String(val) : '';
-          }
-          if (stored) cellBatch[`${rowIds[r]}:${colIds[c]}`] = { value: stored };
-        } else if (val != null && val !== '') {
-          let stored: string;
-          if (val instanceof Date) {
-            const mm = String(val.getMonth() + 1).padStart(2, '0');
-            const dd = String(val.getDate()).padStart(2, '0');
-            const yyyy = val.getFullYear();
-            stored = `${mm}/${dd}/${yyyy}`;
-          } else if (typeof val === 'object' && val !== null && 'result' in val) {
-            // ExcelJS formula result objects
-            stored = String(val.result ?? '');
-          } else {
-            stored = String(val);
+            stored = cellText(val) ?? '';
           }
           if (stored) cellBatch[`${rowIds[r]}:${colIds[c]}`] = { value: stored };
         } else {
-          continue;
+          if (inSpill(r, c)) continue;
+          const stored = cellText(val);
+          if (!stored) continue;
+          cellBatch[`${rowIds[r]}:${colIds[c]}`] = { value: stored };
         }
         batchCount++;
 
@@ -338,35 +455,13 @@ export async function importXlsxFile(
       let fmtIndex = 1;
       for (const [key, positions] of byKey) {
         const fmt = JSON.parse(key);
-        positions.sort((a, b) => a.r - b.r || a.c - b.c);
-        const rowSpans: { r: number; cStart: number; cEnd: number }[] = [];
-        let cur = { r: positions[0].r, cStart: positions[0].c, cEnd: positions[0].c };
-        for (let i = 1; i < positions.length; i++) {
-          const p = positions[i];
-          if (p.r === cur.r && p.c === cur.cEnd + 1) {
-            cur.cEnd = p.c;
-          } else {
-            rowSpans.push({ ...cur });
-            cur = { r: p.r, cStart: p.c, cEnd: p.c };
-          }
-        }
-        rowSpans.push(cur);
-        const merged: { rStart: number; rEnd: number; cStart: number; cEnd: number }[] = [];
-        for (const span of rowSpans) {
-          const prev = merged.length > 0 ? merged[merged.length - 1] : null;
-          if (prev && prev.cStart === span.cStart && prev.cEnd === span.cEnd && prev.rEnd + 1 === span.r) {
-            prev.rEnd = span.r;
-          } else {
-            merged.push({ rStart: span.r, rEnd: span.r, cStart: span.cStart, cEnd: span.cEnd });
-          }
-        }
-        for (const rect of merged) {
+        for (const rect of coalesceRects(positions)) {
           formats[sid()] = {
             index: fmtIndex++,
-            rangeRowStart: rowIds[rect.rStart],
-            rangeRowEnd: rowIds[rect.rEnd],
-            rangeColStart: colIds[rect.cStart],
-            rangeColEnd: colIds[rect.cEnd],
+            rangeRowStart: rowIds[rect.r0],
+            rangeRowEnd: rowIds[rect.r1],
+            rangeColStart: colIds[rect.c0],
+            rangeColEnd: colIds[rect.c1],
             format: fmt,
           };
         }
@@ -471,6 +566,14 @@ export async function importXlsxFile(
       }
     }
 
+    const dropdowns = importDropdowns(ws, sheetId);
+    if (Object.keys(dropdowns).length > 0) {
+      await updateDoc(
+        docId,
+        (d, sid, rules) => { (d as any).sheets[sid].dataValidations = rules; },
+        sheetId, dropdowns,
+      );
+    }
   }
 
   // Final pass: sync rows/columns auto-created by cross-sheet formula refs

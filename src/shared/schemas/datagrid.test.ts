@@ -352,3 +352,62 @@ describe('DataGrid extended validation', () => {
   });
 });
 
+
+describe('DataGrid dropdowns (dataValidations)', () => {
+  /** Two sheets: s1 has the dropdown over C1:C2, s2 holds the choices in A1:A3. */
+  function withDropdown(rule: any) {
+    return {
+      '@type': 'DataGrid',
+      name: 'x',
+      sheets: {
+        s1: {
+          '@type': 'Sheet', name: 'Data', index: 1,
+          columns: { c1: { index: 1 } }, rows: { r1: { index: 1 }, r2: { index: 2 } }, cells: {},
+          dataValidations: { v1: rule },
+        },
+        s2: {
+          '@type': 'Sheet', name: 'Helper', index: 2,
+          columns: { k1: { index: 1 } }, rows: { h1: { index: 1 }, h2: { index: 2 }, h3: { index: 3 } }, cells: {},
+        },
+      },
+    };
+  }
+  const ranges = { g1: { rangeRowStart: 'r1', rangeRowEnd: 'r2', rangeColStart: 'c1', rangeColEnd: 'c1' } };
+  const source = { sheetId: 's2', rangeRowStart: 'h1', rangeRowEnd: 'h3', rangeColStart: 'k1', rangeColEnd: 'k1' };
+
+  it('accepts a dropdown whose choices are on another sheet', () => {
+    expect(validateDocument(withDropdown({ index: 1, ranges, source }))).toEqual([]);
+  });
+
+  it('accepts a dropdown whose choices are on its own sheet', () => {
+    const own = { sheetId: 's1', rangeRowStart: 'r1', rangeRowEnd: 'r2', rangeColStart: 'c1', rangeColEnd: 'c1' };
+    expect(validateDocument(withDropdown({ index: 1, ranges, source: own }))).toEqual([]);
+  });
+
+  it('requires a source', () => {
+    const errors = validateDocument(withDropdown({ index: 1, ranges }));
+    expect(hasPath(errors, ['sheets', 's1', 'dataValidations', 'v1', 'source'])).toBe(true);
+  });
+
+  it('flags a source on a sheet that does not exist', () => {
+    const errors = validateDocument(withDropdown({ index: 1, ranges, source: { ...source, sheetId: 'gone' } }));
+    expect(hasPath(errors, ['sheets', 's1', 'dataValidations', 'v1', 'source', 'sheetId'])).toBe(true);
+  });
+
+  it('checks the source ids against the source sheet, not the rule\'s own sheet', () => {
+    // r1 exists on s1 but not on s2, where the source lives.
+    const errors = validateDocument(withDropdown({ index: 1, ranges, source: { ...source, rangeRowStart: 'r1' } }));
+    expect(hasPath(errors, ['sheets', 's1', 'dataValidations', 'v1.source', 'rangeRowStart'])).toBe(true);
+  });
+
+  it('flags a reversed source range', () => {
+    const errors = validateDocument(withDropdown({ index: 1, ranges, source: { ...source, rangeRowStart: 'h3', rangeRowEnd: 'h1' } }));
+    expect(errors.some(e => /reversed range/.test(e.message))).toBe(true);
+  });
+
+  it('flags a dropdown range that names a missing row', () => {
+    const bad = { g1: { ...ranges.g1, rangeRowEnd: 'zz' } };
+    const errors = validateDocument(withDropdown({ index: 1, ranges: bad, source }));
+    expect(hasPath(errors, ['sheets', 's1', 'dataValidations', 'v1.ranges.g1', 'rangeRowEnd'])).toBe(true);
+  });
+});

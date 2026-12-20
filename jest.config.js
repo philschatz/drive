@@ -39,10 +39,15 @@ module.exports = {
         // themselves — including the real keyhive bridge, which the tests load
         // unshimmed — and @noble/hashes, which the bridge nests.
         // (@keyhive/keyhive needs nothing: it ships a CJS build that jest
-        // resolves directly.)
-        'node_modules/(?!(@automerge/|@noble/|uuid/))',
+        // resolves directly.) fuzzysort@4 is ESM-only too.
+        'node_modules/(?!(@automerge/|@noble/|uuid/|fuzzysort/))',
       ],
       moduleNameMapper: {
+        // The browser aliases, for a node test of browser code that needs no DOM
+        // (the xlsx importer). Nothing node-side imports through them —
+        // tests/layering.test.ts keeps them out of src/shared.
+        '^@/(.*)$': '<rootDir>/src/client/ui/$1',
+        '^@client/(.*)$': '<rootDir>/src/client/$1',
         '^@automerge/automerge/slim$': '<rootDir>/node_modules/@automerge/automerge/dist/cjs/fullfat_node.cjs',
         '^@automerge/automerge/slim/next$': '<rootDir>/node_modules/@automerge/automerge/dist/cjs/fullfat_node.cjs',
         '^@automerge/automerge-repo/slim$': '<rootDir>/node_modules/@automerge/automerge-repo/dist/entrypoints/slim.js',
@@ -81,7 +86,10 @@ module.exports = {
             },
           },
         }],
+        // fuzzysort@4 ships ESM only (the pick-list filter uses it).
+        'node_modules/fuzzysort/.+\\.js$': '<rootDir>/tests/support/esm-node-modules-transform.js',
       },
+      transformIgnorePatterns: ['node_modules/(?!fuzzysort/)'],
       moduleNameMapper: {
         '^@/(.*)$': '<rootDir>/src/client/ui/$1',
         '^@client/(.*)$': '<rootDir>/src/client/$1',

@@ -71,6 +71,21 @@ export function parseFormula(
     return [sheetId, j];
   }
 
+  /** Where the reference after a missing sheet's `Name!` ends, so the whole of it becomes #REF!. */
+  function skipRefAfterBang(j: number): number {
+    const rest = formula.slice(j);
+    const m = rest.match(/^(\$?[A-Za-z]+\$?\d+:\$?[A-Za-z]+\$?\d+)/) ||
+              rest.match(/^(\$?[A-Za-z]+\$?\d+)/) ||
+              rest.match(/^(\$?[A-Za-z]+:\$?[A-Za-z]+)/) ||
+              rest.match(/^(\$?\d+:\$?\d+)/);
+    return m ? j + m[0].length : j;
+  }
+
+  /** Whether position j is inside a word (a name, a number), where no reference can start. */
+  function midWord(j: number): boolean {
+    return j > 0 && /[A-Za-z0-9_.]/.test(formula[j - 1]);
+  }
+
   /** Convert a column-only ref (e.g. B or $B) to canonical format — omits R part. */
   function convertColOnly(dollarCol: string, colLetters: string, sheetSuffix: string, targetSheetId?: string): string {
     const colIdx = letterToColIndex(colLetters.toUpperCase());
@@ -212,14 +227,14 @@ export function parseFormula(
         i = afterBang;
         // Now expect a cell ref or column range (A1 format) right after the !
         const rest = formula.slice(i);
-        const a1Match = rest.match(/^(\$?)([A-Za-z]+)(\$?)(\d+)(?![A-Za-z(])/);
+        const a1Match = rest.match(/^(\$?)([A-Za-z]{1,3})(\$?)(\d+)(?![A-Za-z0-9_(])/);
         if (a1Match) {
           result += convertA1(a1Match[0], a1Match[1], a1Match[2], a1Match[3], a1Match[4], sheetSuffix, sheetId);
           i += a1Match[0].length;
           // Range: 'Sheet'!A1:B2 — second endpoint inherits sheet
           if (i < len && formula[i] === ':') {
             const rangeRest = formula.slice(i + 1);
-            const a1Match2 = rangeRest.match(/^(\$?)([A-Za-z]+)(\$?)(\d+)(?![A-Za-z(])/);
+            const a1Match2 = rangeRest.match(/^(\$?)([A-Za-z]{1,3})(\$?)(\d+)(?![A-Za-z0-9_(])/);
             if (a1Match2) {
               result += ':' + convertA1(a1Match2[0], a1Match2[1], a1Match2[2], a1Match2[3], a1Match2[4], sheetSuffix, sheetId);
               i += 1 + a1Match2[0].length;
@@ -227,7 +242,7 @@ export function parseFormula(
               // Partial range end: 'Sheet'!B2:B — missing row = last row
               const effectiveRows = lookupSheetRowColIds?.(sheetId)?.totalRows ?? totalRows;
               if (effectiveRows != null) {
-                const colOnlyEnd = rangeRest.match(/^(\$?)([A-Za-z]+)(?![A-Za-z0-9(])/);
+                const colOnlyEnd = rangeRest.match(/^(\$?)([A-Za-z]{1,3})(?![A-Za-z0-9(])/);
                 if (colOnlyEnd) {
                   result += ':' + convertA1('', colOnlyEnd[1], colOnlyEnd[2], '', String(effectiveRows), sheetSuffix, sheetId);
                   i += 1 + colOnlyEnd[0].length;
@@ -241,7 +256,7 @@ export function parseFormula(
         {
           const effectiveRows = lookupSheetRowColIds?.(sheetId)?.totalRows ?? totalRows;
           if (effectiveRows != null) {
-            const partialStartMatch = rest.match(/^(\$?)([A-Za-z]+):(\$?)([A-Za-z]+)(\$?)(\d+)(?![A-Za-z(])/);
+            const partialStartMatch = rest.match(/^(\$?)([A-Za-z]{1,3}):(\$?)([A-Za-z]{1,3})(\$?)(\d+)(?![A-Za-z0-9_(])/);
             if (partialStartMatch) {
               result += convertA1('', partialStartMatch[1], partialStartMatch[2], '', '1', sheetSuffix, sheetId)
                 + ':' + convertA1('', partialStartMatch[3], partialStartMatch[4], partialStartMatch[5], partialStartMatch[6], sheetSuffix, sheetId);
@@ -251,7 +266,7 @@ export function parseFormula(
           }
         }
         // Column range: B:B, $A:$C
-        const colRangeMatch = rest.match(/^(\$?)([A-Za-z]+):(\$?)([A-Za-z]+)(?![A-Za-z0-9(])/);
+        const colRangeMatch = rest.match(/^(\$?)([A-Za-z]{1,3}):(\$?)([A-Za-z]{1,3})(?![A-Za-z0-9(])/);
         if (colRangeMatch) {
           result += convertColOnly(colRangeMatch[1], colRangeMatch[2], sheetSuffix, sheetId)
             + ':' + convertColOnly(colRangeMatch[3], colRangeMatch[4], sheetSuffix, sheetId);
@@ -286,15 +301,8 @@ export function parseFormula(
           } else j++;
         }
         if (j < len && formula[j] === '!') {
-          j++; // skip !
-          const rest = formula.slice(j);
-          const m = rest.match(/^(\$?[A-Za-z]+\$?\d+:\$?[A-Za-z]+\$?\d+)/) ||
-                    rest.match(/^(\$?[A-Za-z]+\$?\d+)/) ||
-                    rest.match(/^(\$?[A-Za-z]+:\$?[A-Za-z]+)/) ||
-                    rest.match(/^(\$?\d+:\$?\d+)/);
-          if (m) j += m[0].length;
           result += '#REF!';
-          i = j;
+          i = skipRefAfterBang(j + 1);
           continue;
         }
       }
@@ -307,7 +315,7 @@ export function parseFormula(
     // R1C1 absolute: R<digits>C<digits> (1-based)
     // R1C1 relative: R[<offset>]C[<offset>]
     // Mixed combinations
-    if (ch === 'R' && i + 1 < len) {
+    if (ch === 'R' && i + 1 < len && !midWord(i)) {
       const converted = tryConvertR1C1(formula.slice(i));
       if (converted) {
         result += converted.result;
@@ -317,7 +325,9 @@ export function parseFormula(
     }
 
     // A1 format: possibly preceded by SheetName! (unquoted)
-    if ((ch === '$' || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) && !(i > 0 && formula[i - 1] >= '0' && formula[i - 1] <= '9')) {
+    // Never from inside a word: in `Total2024` or `PARC2`, `al2024` and `RC2` are
+    // not references. The word passes through whole and fails to parse.
+    if ((ch === '$' || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) && !midWord(i)) {
       // Try unquoted sheet prefix first: SheetName!A1
       let sheetSuffix = '';
       let targetSheetId: string | undefined;
@@ -329,18 +339,27 @@ export function parseFormula(
           sheetSuffix = `S{${sheetId}}`;
           targetSheetId = sheetId;
           i = afterBang;
+        } else {
+          // A sheet that doesn't exist: read as a column, `PastMonth2` would be
+          // column PASTMONTH (3,355,378,084,975), which the importer creates.
+          const missing = formula.slice(i).match(/^[A-Za-z0-9_]+!/);
+          if (missing) {
+            result += '#REF!';
+            i = skipRefAfterBang(i + missing[0].length);
+            continue;
+          }
         }
       }
 
       const rest = formula.slice(i);
-      const a1Match = rest.match(/^(\$?)([A-Za-z]+)(\$?)(\d+)(?![A-Za-z(])/);
+      const a1Match = rest.match(/^(\$?)([A-Za-z]{1,3})(\$?)(\d+)(?![A-Za-z0-9_(])/);
       if (a1Match) {
         result += convertA1(a1Match[0], a1Match[1], a1Match[2], a1Match[3], a1Match[4], sheetSuffix, targetSheetId);
         i += a1Match[0].length;
         // Range: Sheet!A1:B2 — second endpoint inherits sheet
         if (sheetSuffix && i < len && formula[i] === ':') {
           const rangeRest = formula.slice(i + 1);
-          const a1Match2 = rangeRest.match(/^(\$?)([A-Za-z]+)(\$?)(\d+)(?![A-Za-z(])/);
+          const a1Match2 = rangeRest.match(/^(\$?)([A-Za-z]{1,3})(\$?)(\d+)(?![A-Za-z0-9_(])/);
           if (a1Match2) {
             result += ':' + convertA1(a1Match2[0], a1Match2[1], a1Match2[2], a1Match2[3], a1Match2[4], sheetSuffix, targetSheetId);
             i += 1 + a1Match2[0].length;
@@ -348,7 +367,7 @@ export function parseFormula(
             // Partial range end: Sheet!B2:B — missing row = last row
             const effectiveRows = (targetSheetId && lookupSheetRowColIds?.(targetSheetId)?.totalRows) ?? totalRows;
             if (effectiveRows != null) {
-              const colOnlyEnd = rangeRest.match(/^(\$?)([A-Za-z]+)(?![A-Za-z0-9(])/);
+              const colOnlyEnd = rangeRest.match(/^(\$?)([A-Za-z]{1,3})(?![A-Za-z0-9(])/);
               if (colOnlyEnd) {
                 result += ':' + convertA1('', colOnlyEnd[1], colOnlyEnd[2], '', String(effectiveRows), sheetSuffix, targetSheetId);
                 i += 1 + colOnlyEnd[0].length;
@@ -360,9 +379,9 @@ export function parseFormula(
         if (!sheetSuffix && i < len && formula[i] === ':') {
           const rangeRest = formula.slice(i + 1);
           // Only handle column-only after colon (full ref B2:B5 is handled by parseInternal)
-          const fullRefCheck = rangeRest.match(/^(\$?)([A-Za-z]+)(\$?)(\d+)(?![A-Za-z(])/);
+          const fullRefCheck = rangeRest.match(/^(\$?)([A-Za-z]{1,3})(\$?)(\d+)(?![A-Za-z0-9_(])/);
           if (!fullRefCheck && totalRows != null) {
-            const colOnlyEnd = rangeRest.match(/^(\$?)([A-Za-z]+)(?![A-Za-z0-9(])/);
+            const colOnlyEnd = rangeRest.match(/^(\$?)([A-Za-z]{1,3})(?![A-Za-z0-9(])/);
             if (colOnlyEnd) {
               result += ':' + convertA1('', colOnlyEnd[1], colOnlyEnd[2], '', String(totalRows), '', undefined);
               i += 1 + colOnlyEnd[0].length;
@@ -386,7 +405,7 @@ export function parseFormula(
       {
         const effectiveRows = (targetSheetId && lookupSheetRowColIds?.(targetSheetId)?.totalRows) ?? totalRows;
         if (effectiveRows != null) {
-          const partialStartMatch = rest.match(/^(\$?)([A-Za-z]+):(\$?)([A-Za-z]+)(\$?)(\d+)(?![A-Za-z(])/);
+          const partialStartMatch = rest.match(/^(\$?)([A-Za-z]{1,3}):(\$?)([A-Za-z]{1,3})(\$?)(\d+)(?![A-Za-z0-9_(])/);
           if (partialStartMatch) {
             result += convertA1('', partialStartMatch[1], partialStartMatch[2], '', '1', sheetSuffix, targetSheetId)
               + ':' + convertA1('', partialStartMatch[3], partialStartMatch[4], partialStartMatch[5], partialStartMatch[6], sheetSuffix, targetSheetId);
@@ -397,7 +416,7 @@ export function parseFormula(
       }
 
       // Column range: B:B, $A:$C, A:Z (with optional sheet prefix)
-      const colRangeMatch = rest.match(/^(\$?)([A-Za-z]+):(\$?)([A-Za-z]+)(?![A-Za-z0-9(])/);
+      const colRangeMatch = rest.match(/^(\$?)([A-Za-z]{1,3}):(\$?)([A-Za-z]{1,3})(?![A-Za-z0-9(])/);
       if (colRangeMatch) {
         result += convertColOnly(colRangeMatch[1], colRangeMatch[2], sheetSuffix, targetSheetId)
           + ':' + convertColOnly(colRangeMatch[3], colRangeMatch[4], sheetSuffix, targetSheetId);

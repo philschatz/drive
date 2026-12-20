@@ -370,7 +370,12 @@ export function openDoc(): Promise<void> { return Promise.resolve(); }
 export function queryDoc(docId: string, filter: string): Promise<{ result: any; heads: string[] }> {
   return Promise.resolve({ result: project(filter, docs.get(docId)), heads: [] });
 }
-export function createDoc(): Promise<{ docId: string }> { return Promise.resolve({ docId: 'doc-mock' }); }
+/** Seeds `doc-mock` with the initial content, as the engine stores it — so a
+ *  caller that creates then fills a document (the xlsx importer) can be run whole. */
+export function createDoc(initial?: Doc): Promise<{ docId: string }> {
+  if (initial !== undefined) docs.set('doc-mock', JSON.parse(JSON.stringify(initial)));
+  return Promise.resolve({ docId: 'doc-mock' });
+}
 export function archiveDoc(): Promise<{ status: string }> { return Promise.resolve({ status: 'ok' }); }
 export function exportBackup(): Promise<any> { return Promise.resolve({ format: 'drive-backup', version: 1, kind: 'snapshot', exportedAt: new Date().toISOString(), docs: [], settings: {} }); }
 export function importBackup(): Promise<any> { return Promise.resolve({ imported: 0, skipped: [], reload: true, skippedFriends: 0 }); }

@@ -87,3 +87,80 @@ export function applyFreezeCount(
     }
   }, [sheetId, kind, next]);
 }
+
+/**
+ * Delete rows or columns of one sheet: ONE change, run as `fn.toString()` in
+ * the worker against the whole document — so it is self-contained (no
+ * closures, no imports; `deleteLinesChange.test` rebuilds it from source).
+ *
+ * Besides the lines and their cells, it keeps every stored range valid. A range
+ * endpoint on a deleted line moves to the nearest surviving line inside the
+ * range; a range left with no line is dropped. That covers this sheet's
+ * formats, conditional formats and dropdowns, and every sheet's dropdown whose
+ * choices are on this sheet. A conditional format or dropdown left with no
+ * range, or a dropdown whose choices are gone, is dropped.
+ *
+ * `rewrites` are the formula cells already rewritten for the deletion
+ * (`updateFormulasForDeletion`); `sortedIds` is the sheet's full ordering of
+ * the deleted axis.
+ */
+export function deleteLinesChange(
+  d: any, sheetId: string, axis: 'row' | 'col',
+  rewrites: Record<string, string>, idsToDelete: string[], sortedIds: string[],
+): void {
+  const ms = d.sheets[sheetId];
+  if (!ms) return;
+  const map = axis === 'row' ? ms.rows : ms.columns;
+  for (const [key, newVal] of Object.entries(rewrites)) {
+    if (ms.cells[key] && ms.cells[key].value !== newVal) ms.cells[key].value = newVal;
+  }
+  const gone = new Set(idsToDelete);
+  for (const id of idsToDelete) {
+    delete map[id];
+    for (const key of Object.keys(ms.cells)) {
+      if (axis === 'row' ? key.startsWith(`${id}:`) : key.endsWith(`:${id}`)) delete ms.cells[key];
+    }
+  }
+
+  const startKey = axis === 'row' ? 'rangeRowStart' : 'rangeColStart';
+  const endKey = axis === 'row' ? 'rangeRowEnd' : 'rangeColEnd';
+  const pos = new Map<string, number>();
+  sortedIds.forEach((id, i) => pos.set(id, i));
+  /** Pull a range's endpoints off deleted lines; false when nothing of it survives. */
+  const repair = (range: any): boolean => {
+    if (!gone.has(range[startKey]) && !gone.has(range[endKey])) return true;
+    const i0 = pos.get(range[startKey]);
+    const i1 = pos.get(range[endKey]);
+    if (i0 === undefined || i1 === undefined) return true; // already dangling: validation reports it
+    let a = i0;
+    while (a <= i1 && gone.has(sortedIds[a])) a++;
+    let b = i1;
+    while (b >= a && gone.has(sortedIds[b])) b--;
+    if (a > b) return false;
+    if (range[startKey] !== sortedIds[a]) range[startKey] = sortedIds[a];
+    if (range[endKey] !== sortedIds[b]) range[endKey] = sortedIds[b];
+    return true;
+  };
+  /** Repair a rule's `ranges` in place; false when none is left. */
+  const repairRanges = (ranges: any): boolean => {
+    for (const id of Object.keys(ranges ?? {})) if (!repair(ranges[id])) delete ranges[id];
+    return Object.keys(ranges ?? {}).length > 0;
+  };
+
+  for (const id of Object.keys(ms.formats ?? {})) {
+    if (!repair(ms.formats[id])) delete ms.formats[id];
+  }
+  for (const id of Object.keys(ms.conditionalFormats ?? {})) {
+    if (!repairRanges(ms.conditionalFormats[id].ranges)) delete ms.conditionalFormats[id];
+  }
+  for (const sid of Object.keys(d.sheets)) {
+    const rules = d.sheets[sid].dataValidations;
+    if (!rules) continue;
+    for (const id of Object.keys(rules)) {
+      const rule = rules[id];
+      const keep = (sid !== sheetId || repairRanges(rule.ranges))
+        && (rule.source?.sheetId !== sheetId || repair(rule.source));
+      if (!keep) delete rules[id];
+    }
+  }
+}
