@@ -15,6 +15,11 @@ const MASTERY_LABEL: Record<Mastery, string> = {
   strong: 'Strong',
 };
 
+/** A part of the test, and the traps section: primary-coloured, like a Material list section. */
+const SECTION = 'md-title-medium text-primary px-3 pt-4 pb-1';
+/** Within a part: the app's list-subheader style (Counters' sections, the Timeline's "Undated"). */
+const SUBHEAD = 'text-xs font-semibold uppercase tracking-wide text-muted-foreground px-3 pt-3 pb-1';
+
 const record = (s: SkillStat): string =>
   s.answers === 0 ? `${s.available} question${s.available === 1 ? '' : 's'}` : `${s.correct} of ${s.answers} right`;
 
@@ -76,19 +81,19 @@ export function SkillsTab({ docId, bank, stats, traps, totals, diagnostic, onSta
           : `${totals.correct} of ${totals.answers} answers right · ${totals.questions} of ${totals.available} questions seen`}
       </p>
 
-      {skillGroups(bank).map(group => (
-        <section key={group.section} className="mb-4" data-testid="skill-group">
-          <h2 className="md-title-medium px-3 pt-3">{group.section}</h2>
-          {group.tasks.length > 0 && <h3 className="text-xs text-muted-foreground px-3 pt-2">What the question asks for</h3>}
+      {skillGroups(bank).map((group, i) => (
+        <section key={group.section} className={'mb-4' + (i > 0 ? ' border-t' : '')} data-testid="skill-group">
+          <h2 className={SECTION}>{group.section}</h2>
+          {group.tasks.length > 0 && <h3 className={SUBHEAD}>What the question asks for</h3>}
           {group.tasks.map(k => <SkillRow key={k.id} docId={docId} skill={k} stat={stats[k.id]} />)}
-          {group.patterns.length > 0 && <h3 className="text-xs text-muted-foreground px-3 pt-3">The reasoning underneath</h3>}
+          {group.patterns.length > 0 && <h3 className={SUBHEAD}>The reasoning underneath</h3>}
           {group.patterns.map(k => <SkillRow key={k.id} docId={docId} skill={k} stat={stats[k.id]} />)}
         </section>
       ))}
 
       {bank.traps.length > 0 && (
-        <section className="mb-4" data-testid="traps">
-          <h2 className="md-title-medium px-3 pt-3">Wrong answers you fall for</h2>
+        <section className="mb-4 border-t" data-testid="traps">
+          <h2 className={SECTION}>Wrong answers you fall for</h2>
           {traps.every(t => t.fell === 0) ? (
             <p className="text-sm text-muted-foreground px-3 py-2">
               Every wrong choice is wrong for a reason, and the reasons repeat. The ones that catch you will be listed here.
