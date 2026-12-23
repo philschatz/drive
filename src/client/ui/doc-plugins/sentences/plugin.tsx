@@ -11,4 +11,11 @@ export const sentencesPlugin: DocTypePlugin = {
   createLabel: 'Sentences',
   createInitialDoc: name => ({ '@type': 'Sentences', name, content: '' }),
   View: SentencesView,
+  importers: [{
+    label: 'Import .md',
+    icon: 'description',
+    extensions: ['.md', '.markdown'],
+    mimeTypes: ['text/markdown'],
+    import: file => import('./import-md').then(m => m.importMarkdownFile(file)),
+  }],
 };

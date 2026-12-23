@@ -17,7 +17,7 @@ import { kitchenPlugin } from './kitchen/plugin';
 import { timelinePlugin } from './timeline/plugin';
 import { practicePlugin } from './practice/plugin';
 
-export type { DocTypePlugin, DocViewProps } from './types';
+export type { DocTypePlugin, DocViewProps, DocImporter, ImportProgress } from './types';
 
 export const DOC_PLUGINS: DocTypePlugin[] = [
   calendarPlugin,

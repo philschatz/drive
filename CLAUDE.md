@@ -55,6 +55,8 @@ Each top-level directory under `src/` is one program or one runtime, and the bou
 
 **The one rule that matters:** `src/shared/**` must never import from `src/client/**`, and `src/client/ui` and `src/client/worker` must never import each other — including type-only imports, which are invisible at runtime and so would never fail loudly. Anything two of them need goes in `src/client/shared` (browser APIs allowed) or `src/shared` (portable). Adding a doc type means a `plugin.tsx` in `ui/doc-plugins/<type>/` plus a schema core in `src/shared/schemas/`, each registered in its list (`DOC_PLUGINS` in `doc-plugins/index.ts`, `SCHEMA_PLUGINS` in `schemas/index.ts` — `doc-plugins.test.tsx` fails if they drift).
 
+**Importing files.** A plugin may declare `importers` (`DocImporter` in `doc-plugins/types.ts`): file formats that become a new document of its type — Calendar `.ics`, DataGrid `.xlsx`/`.csv`, Sentences `.md`. Home lists them with the one importer no type owns, whole-document `.json`, in `home/importers.ts` (`allImporters()`), and that list is its Create-sheet rows, its file picker and the formats it takes when files are dropped anywhere on the page (`common/use-file-drop.ts`; dropped folders are walked). So a new importer needs no change to Home. A file goes to the importer claiming its extension, else its MIME type; `doc-plugins.test.tsx` fails if two claim the same extension. plugin.tsx is in the main chunk, so an importer loads its parser with a dynamic `import()`.
+
 ### Two TypeScript Projects
 
 - **`tsconfig.json`** — Node side (`src/relay/`, `src/bitrot-caldav/`, `src/cli/`), CommonJS, compiles to `dist/`

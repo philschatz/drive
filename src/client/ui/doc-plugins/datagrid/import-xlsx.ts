@@ -4,10 +4,10 @@
  * of the main chunk.
  */
 
-import { createDoc, updateDoc } from '../worker-api';
-import { a1ToInternal } from '@/doc-plugins/datagrid/helpers';
-import { parseA1Range, splitSheetRef, type A1Bounds } from '@/doc-plugins/datagrid/data-validation';
-import type { ImportProgress } from './import-docs';
+import { createDoc, updateDoc } from '../../worker-api';
+import { a1ToInternal } from './helpers';
+import { parseA1Range, splitSheetRef, type A1Bounds } from './data-validation';
+import type { ImportProgress } from '../types';
 
 /** A dropdown's source may name rows past the end of its sheet (Google writes
  *  `$A$2:$A$1000` for a 377-row sheet: its grid had 1,000 rows). Those rows are
@@ -82,23 +82,30 @@ function unwrapDummyFunction(f: string): string {
   return inner || f;
 }
 
+/** A .csv file, by name or (with no telling extension) by its MIME type. */
+function isCsv(file: File): boolean {
+  return /\.csv$/i.test(file.name) || (!/\.xlsx$/i.test(file.name) && file.type === 'text/csv');
+}
+
 /**
- * Parse an .xlsx/.csv file into a new DataGrid document, streaming cells in
- * batches with progress callbacks. Returns the new docId; throws on failure
- * (the document may already exist by then — the caller decides what to show).
+ * Parse an .xlsx or .csv file into a new DataGrid document, streaming cells in
+ * batches with progress callbacks. Returns the new docId; throws on failure.
+ * The file is parsed before the document is created, so one that can't be read
+ * leaves nothing behind (a failure while streaming cells still can).
+ *
+ * A CSV becomes one sheet named after the file, built as an ExcelJS worksheet
+ * so everything below reads it the way it reads an xlsx sheet. A field starting
+ * with `=` is a formula, as spreadsheet apps treat it, and goes through the same
+ * A1 → id rewrite as an xlsx formula; its own text is the fallback value.
  */
 export async function importXlsxFile(
   file: File,
   onProgress: (status: ImportProgress) => void,
 ): Promise<string> {
   const sid = () => Math.random().toString(36).slice(2, 10);
-  const name = file.name.replace(/\.(xlsx?|csv)$/i, '') || 'Imported';
+  const name = file.name.replace(/\.(xlsx|csv)$/i, '') || 'Imported';
 
-  // Create the document before parsing
-  onProgress({ label: 'Creating document...', progress: 0 });
-  const { docId } = await createDoc({ '@type': 'DataGrid', name, sheets: {} }, { type: 'DataGrid', name });
-
-  onProgress({ label: 'Reading file...', progress: 2 });
+  onProgress({ label: 'Reading file...', progress: 0 });
   await new Promise(r => setTimeout(r, 0));
 
   const [{ Buffer: BufferPolyfill }, ExcelJS] = await Promise.all([
@@ -108,9 +115,25 @@ export async function importXlsxFile(
   if (typeof globalThis.Buffer === 'undefined') {
     (globalThis as any).Buffer = BufferPolyfill;
   }
-  const buffer = await file.arrayBuffer();
   const wb = new ExcelJS.Workbook();
-  await wb.xlsx.load(buffer);
+  // ExcelJS holds sheet names to Excel's rules (no `[`, `:`, …, at most 31
+  // characters, never "History"); a file name needn't follow them, and the
+  // grid's sheet names don't have to. So the CSV sheet is renamed below.
+  let csvSheetName: string | null = null;
+  if (isCsv(file)) {
+    const { parseCsv } = await import('./csv');
+    const ws = wb.addWorksheet('Sheet1');
+    csvSheetName = name;
+    for (const fields of parseCsv(await file.text())) {
+      ws.addRow(fields.map(f =>
+        f === '' ? null : f.length > 1 && f[0] === '=' ? { formula: f.slice(1), result: f } : f));
+    }
+  } else {
+    await wb.xlsx.load(await file.arrayBuffer());
+  }
+
+  onProgress({ label: 'Creating document...', progress: 2 });
+  const { docId } = await createDoc({ '@type': 'DataGrid', name, sheets: {} }, { type: 'DataGrid', name });
 
   const sheetNameToId = new Map<string, string>();
   /** Excel sheet names are case-insensitive. */
@@ -130,7 +153,7 @@ export async function importXlsxFile(
   }[] = [];
 
   for (const ws of wb.worksheets) {
-    const sheetName = ws.name;
+    const sheetName = csvSheetName ?? ws.name;
     const sheetId = sid();
     sheetNameToId.set(sheetName, sheetId);
 

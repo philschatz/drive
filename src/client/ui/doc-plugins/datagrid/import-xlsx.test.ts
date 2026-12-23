@@ -8,10 +8,10 @@
  */
 import ExcelJS from 'exceljs';
 
-jest.mock('../worker-api');
-import * as api from '../worker-api';
+jest.mock('../../worker-api');
+import * as api from '../../worker-api';
 import { importXlsxFile, coalesceRects, cellText } from './import-xlsx';
-import { validateDocument } from '../../../shared/schemas';
+import { validateDocument } from '../../../../shared/schemas';
 
 const mock = api as unknown as { __reset(): void; __getDoc(id: string): any };
 
@@ -156,6 +156,36 @@ describe('importXlsxFile', () => {
     expect(Object.keys(sheet.rows)).toHaveLength(7);
     expect(Object.values(sheet.formats ?? {})).toHaveLength(1);
   }, 60_000);
+
+  // The picker offered .csv for months, and every one failed: it went to the
+  // xlsx (zip) loader. A CSV is one sheet named after the file.
+  it('imports a .csv as one sheet, keeping quoted commas and line breaks, with `=` cells as formulas', async () => {
+    const csv = 'Item,Note,Amount\r\nTaxi,"Airport, late",12\r\nBread,"two\nlines",3\r\nTotal,,=SUM(C2:C3)\r\n';
+    const file = { name: 'Spending [2024].csv', type: 'text/csv', text: async () => csv } as unknown as File;
+    const doc = mock.__getDoc(await importXlsxFile(file, jest.fn()));
+    // A name ExcelJS would refuse for a sheet (`[`), which the grid takes as it is.
+    expect(doc.name).toBe('Spending [2024]');
+    const [, sheet] = sheetNamed(doc, 'Spending [2024]');
+    const rowIds = [...positions(sheet.rows).keys()];
+    const colIds = [...positions(sheet.columns).keys()];
+    expect(rowIds).toHaveLength(4);
+    expect(colIds).toHaveLength(3);
+    const at = (r: number, c: number) => sheet.cells[`${rowIds[r]}:${colIds[c]}`]?.value;
+    expect(at(0, 0)).toBe('Item');
+    expect(at(1, 1)).toBe('Airport, late');
+    expect(at(2, 1)).toBe('two\nlines');
+    expect(at(2, 2)).toBe('3');
+    expect(at(3, 1)).toBeUndefined();
+    expect(at(3, 2)).toMatch(/^=SUM\(/);
+    expect(validateDocument(doc)).toEqual([]);
+  });
+
+  it('leaves no document behind when the file is not a workbook', async () => {
+    const bytes = new TextEncoder().encode('not a zip').buffer;
+    const file = { name: 'Broken.xlsx', arrayBuffer: async () => bytes } as unknown as File;
+    await expect(importXlsxFile(file, jest.fn())).rejects.toThrow();
+    expect(mock.__getDoc('doc-mock')).toBeUndefined();
+  });
 });
 
 describe('coalesceRects', () => {

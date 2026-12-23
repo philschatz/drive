@@ -173,3 +173,99 @@ describe('the "All calendars" menu item', () => {
     expect(menuText()).not.toContain('All calendars');
   });
 });
+
+/**
+ * Importing: the Create sheet's rows and a drop on the page both come from
+ * allImporters() and end in the same import path (importers.ts, tested on its
+ * own in importers.test.tsx). What is pinned here is Home's side of it.
+ */
+describe('importing files', () => {
+  /** A dropped file as the importers read it (jsdom's File has no .text()). */
+  const dropped = (name: string, text = '', type = '') => ({ name, type, text: async () => text }) as unknown as File;
+  /** jsdom has no DataTransfer; fireEvent defines whatever object it is given. */
+  const transfer = (files: File[], types = ['Files']) => ({ dataTransfer: { types, files, dropEffect: 'none' } });
+
+  beforeEach(() => {
+    seed([]);
+    window.location.hash = '#/';
+  });
+
+  it('lists one Create-sheet row per importer, each narrowing the picker to its formats', async () => {
+    render(<Home />);
+    // md-fab never upgrades under jsdom, so it has no button role to find it by.
+    fireEvent.click(document.querySelector('md-fab[aria-label="New document"]')!);
+    const sheet = await screen.findByTestId('create-doc-sheet');
+    const labels = [...sheet.querySelectorAll('md-list-item [slot="headline"]')].map(h => h.textContent);
+    expect(labels).toEqual(expect.arrayContaining(['Import .ics', 'Import .xlsx / .csv', 'Import .md', 'Import .json']));
+
+    const input = screen.getByTestId('import-input') as HTMLInputElement;
+    const row = [...sheet.querySelectorAll('md-list-item')].find(i => i.textContent?.includes('Import .ics'))!;
+    fireEvent.click(row);
+    expect(input.accept).toBe('.ics,text/calendar');
+  });
+
+  it('shows what it takes while files are dragged over the page, and nothing for dragged text', async () => {
+    render(<Home />);
+    await screen.findByTestId('empty-home');
+
+    fireEvent.dragEnter(window, transfer([], ['text/plain']));
+    expect(screen.queryByTestId('drop-overlay')).toBeNull();
+
+    fireEvent.dragEnter(window, transfer([]));
+    const overlay = await screen.findByTestId('drop-overlay');
+    expect(overlay.textContent).toContain('Drop to import');
+    expect(overlay.textContent).toContain('.ics, .xlsx, .csv, .md, .markdown, .json');
+
+    // Crossing into a child element and back out of it keeps the overlay up…
+    fireEvent.dragEnter(window, transfer([]));
+    fireEvent.dragLeave(window, transfer([]));
+    expect(screen.queryByTestId('drop-overlay')).toBeTruthy();
+    // …and leaving the window takes it down.
+    fireEvent.dragLeave(window, transfer([]));
+    await waitFor(() => expect(screen.queryByTestId('drop-overlay')).toBeNull());
+  });
+
+  it('claims a file drag, so the browser does not navigate away to show the file', async () => {
+    render(<Home />);
+    await screen.findByTestId('empty-home');
+    // fireEvent returns false when the handler called preventDefault.
+    expect(fireEvent.dragOver(window, transfer([]))).toBe(false);
+    expect(fireEvent.dragOver(window, transfer([], ['text/plain']))).toBe(true);
+  });
+
+  it('imports a dropped .json document and opens it', async () => {
+    render(<Home />);
+    await screen.findByTestId('empty-home');
+    const doc = { '@type': 'TaskList', name: 'Groceries', tasks: {} };
+    fireEvent.dragEnter(window, transfer([]));
+    fireEvent.drop(window, transfer([dropped('groceries.json', JSON.stringify(doc))]));
+
+    await waitFor(() => expect(window.location.hash).toBe('#/d/doc-mock'));
+    expect(mock.__getDoc('doc-mock')).toEqual(doc);
+    expect(screen.queryByTestId('drop-overlay')).toBeNull();
+  });
+
+  it('says which dropped files it cannot import, and what it can', async () => {
+    render(<Home />);
+    await screen.findByTestId('empty-home');
+    fireEvent.drop(window, transfer([dropped('scan.pdf')]));
+
+    expect(await screen.findByText(/Not a format drive imports: scan\.pdf \(it imports \.ics,/)).toBeTruthy();
+    expect(window.location.hash).toBe('#/');
+  });
+
+  it('takes picked files down the same path', async () => {
+    render(<Home />);
+    await screen.findByTestId('empty-home');
+    const input = screen.getByTestId('import-input') as HTMLInputElement;
+    Object.defineProperty(input, 'files', { configurable: true, value: [dropped('a.json', '{"@type":"TaskList","name":"A","tasks":{}}'), dropped('b.json', '[]')] });
+    // Not fireEvent.change: @testing-library/preact sends that as an `input`
+    // event (for text fields), and a file input listens for a real `change`.
+    fireEvent(input, new Event('change', { bubbles: true }));
+
+    // One made, one refused: nothing opens, and the failure is named.
+    expect(await screen.findByText(/Import failed — b\.json: Invalid JSON: expected an object/)).toBeTruthy();
+    expect(screen.getByText('Imported 1 document')).toBeTruthy();
+    expect(window.location.hash).toBe('#/');
+  });
+});

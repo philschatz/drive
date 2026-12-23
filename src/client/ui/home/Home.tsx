@@ -10,13 +10,14 @@ import { Fab } from '@/components/ui/fab';
 import { AccessIcon } from '@/components/AccessIcon';
 import { OverflowMenu, type OverflowMenuItem } from '../common/OverflowMenu';
 import { ListRow } from '../common/ListRow';
-import { CreateDocSheet, type ImportKind } from './CreateDocSheet';
+import { CreateDocSheet } from './CreateDocSheet';
 import { RenameSheet } from '../common/RenameSheet';
-import { iconForType, docTypeLabel, type DocTypePlugin } from '@/doc-plugins';
+import { iconForType, docTypeLabel, type DocTypePlugin, type DocImporter, type ImportProgress } from '@/doc-plugins';
 import { docUrl, shareUrl, sourceUrl } from '@/common/doc-urls';
 import { relativeTime } from '../../../shared/relative-time';
 import { settingSet, settingSetSync } from '../../shared/idb-storage';
-import type { ImportProgress } from './import-docs';
+import { allImporters, acceptFor, extensionList, importFiles, filesFromDrop } from './importers';
+import { useFileDrop } from '../common/use-file-drop';
 import { useInstallNudge } from './install-nudge';
 import { createLogger } from '../../../shared/logger';
 
@@ -212,26 +213,6 @@ export function Home({ path }: { path?: string }) {
     window.location.hash = docUrl(docId);
   };
 
-  const xlsInputRef = useRef<HTMLInputElement>(null);
-
-  /** XLSX/CSV → DataGrid. The parser (and its exceljs dependency) lives in
-   *  import-xlsx.ts, loaded on demand. */
-  const handleImportXlsx = useCallback(async (e: Event) => {
-    const file = (e.target as HTMLInputElement).files?.[0];
-    if (!file) return;
-    if (xlsInputRef.current) xlsInputRef.current.value = '';
-    try {
-      setImportStatus({ label: 'Creating document...', progress: 0 });
-      const { importXlsxFile } = await import('./import-xlsx');
-      const docId = await importXlsxFile(file, setImportStatus);
-      setImportStatus(null);
-      window.location.hash = docUrl(docId);
-    } catch (err: any) {
-      setImportStatus(null);
-      setError('Failed to import: ' + err.message);
-    }
-  }, []);
-
   const docLabel = (entry: DocEntry) => docTypeLabel(entry.type);
 
   const handleArchive = async (entry: DocEntry) => {
@@ -251,39 +232,56 @@ export function Home({ path }: { path?: string }) {
     }
   };
 
-  const jsonInputRef = useRef<HTMLInputElement>(null);
-
-  /** Import one document per file — `.json` documents and `.md` as Sentences
-   *  (see `createDocsFromItems` in import-docs.ts, loaded on demand). The
-   *  picker allows multiple files (see `multiple` on the input below), so a
-   *  folder can be loaded in one go. */
-  const handleImportJson = useCallback(async (e: Event) => {
-    const files = Array.from((e.target as HTMLInputElement).files ?? []);
-    if (files.length === 0) return;
-    if (jsonInputRef.current) jsonInputRef.current.value = '';
+  /**
+   * Every imported file takes this path, picked or dropped: each goes to the
+   * importer for its format (see importers.ts). One new document opens, as a
+   * single pick always did; several are announced instead. Types with no
+   * registered plugin open in the source inspector via DocRoute.
+   */
+  const importers = useMemo(() => allImporters(), []);
+  const importing = useRef(false);
+  const runImport = useCallback(async (files: File[]) => {
+    if (files.length === 0 || importing.current) return;
+    importing.current = true;
     setError('');
     setMessage('');
-
-    const { createDocsFromItems } = await import('./import-docs');
-    const { created, failures } = await createDocsFromItems(
-      files.map(f => /\.md$/i.test(f.name)
-        ? { kind: 'markdown' as const, label: f.name, read: () => f.text() }
-        : { kind: 'json' as const, label: f.name, read: () => f.text().then(JSON.parse) }),
-      'Importing',
-      setImportStatus,
-    );
-
-    if (failures.length) {
-      setError(`Import failed — ${failures.join('; ')}`);
+    try {
+      const { created, failures } = await importFiles(files, importers, setImportStatus);
+      if (failures.length) setError(`Import failed — ${failures.join('; ')}`);
+      if (created.length === 1 && !failures.length) {
+        window.location.hash = docUrl(created[0]);
+      } else if (created.length) {
+        setMessage(`Imported ${created.length} document${created.length === 1 ? '' : 's'}`);
+      }
+    } finally {
+      importing.current = false;
     }
-    if (created.length === 1 && !failures.length) {
-      // Single document: open it, as before. Types with no registered plugin
-      // resolve to the source inspector via DocRoute.
-      window.location.hash = docUrl(created[0]);
-    } else if (created.length) {
-      setMessage(`Imported ${created.length} document${created.length === 1 ? '' : 's'}`);
-    }
-  }, []);
+  }, [importers]);
+
+  /** One picker behind every Create-sheet import row: the row narrows `accept`
+   *  to its own formats. It takes several files, so a folder's worth can be
+   *  picked in one go. */
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const pickFiles = (importer: DocImporter) => {
+    const input = fileInputRef.current;
+    if (!input) return;
+    input.accept = acceptFor([importer]);
+    input.click();
+  };
+  const handlePicked = useCallback((e: Event) => {
+    const input = e.target as HTMLInputElement;
+    const files = Array.from(input.files ?? []);
+    input.value = '';
+    runImport(files);
+  }, [runImport]);
+
+  /** Files dropped anywhere on the page — folders included (filesFromDrop). */
+  const dragging = useFileDrop(dt => {
+    if (importing.current) return;
+    filesFromDrop(dt)
+      .then(runImport)
+      .catch((err: any) => setError(`Couldn't read the dropped files: ${err?.message ?? err}`));
+  });
 
   /** Offered when the document list is empty — creates the bundled examples/. */
   const [creatingExamples, setCreatingExamples] = useState(false);
@@ -303,33 +301,6 @@ export function Home({ path }: { path?: string }) {
       setError(`Couldn't load the examples: ${err?.message ?? err}`);
     } finally {
       setCreatingExamples(false);
-    }
-  }, []);
-
-  const icsInputRef = useRef<HTMLInputElement>(null);
-
-  const handleImportIcs = useCallback(async (e: Event) => {
-    const file = (e.target as HTMLInputElement).files?.[0];
-    if (!file) return;
-    if (icsInputRef.current) icsInputRef.current.value = '';
-    try {
-      setImportStatus({ label: 'Reading .ics file...', progress: 0 });
-      const text = await file.text();
-      setImportStatus({ label: 'Parsing events...', progress: 30 });
-      await new Promise(r => setTimeout(r, 0));
-      const { icsToEvent } = await import('../doc-plugins/calendar/ics-parser');
-      const parsed = icsToEvent(text);
-      setImportStatus({ label: 'Saving calendar...', progress: 80 });
-      await new Promise(r => setTimeout(r, 0));
-      const calName = file.name.replace(/\.ics$/i, '') || 'Imported';
-      const events: Record<string, any> = {};
-      for (const { uid, event } of parsed) events[uid] = event;
-      const { docId } = await createDoc({ '@type': 'Calendar', name: calName, events }, { type: 'Calendar', name: calName });
-      setImportStatus(null);
-      window.location.hash = docUrl(docId);
-    } catch (err: any) {
-      setImportStatus(null);
-      setError('Import failed: ' + err.message);
     }
   }, []);
 
@@ -433,10 +404,8 @@ export function Home({ path }: { path?: string }) {
         )
       )}
 
-      {/* Hidden import inputs (targets of the Create sheet's import rows) */}
-      <input type="file" ref={icsInputRef} accept=".ics,text/calendar" style={{ display: 'none' }} onChange={handleImportIcs as any} />
-      <input type="file" ref={xlsInputRef} accept=".xls,.xlsx,.csv" style={{ display: 'none' }} onChange={handleImportXlsx as any} />
-      <input type="file" multiple ref={jsonInputRef} accept=".json,.md,application/json,text/markdown" style={{ display: 'none' }} onChange={handleImportJson as any} />
+      {/* Hidden file input behind the Create sheet's import rows (see pickFiles) */}
+      <input type="file" multiple ref={fileInputRef} accept={acceptFor(importers)} style={{ display: 'none' }} onChange={handlePicked as any} data-testid="import-input" />
 
       <div className="text-xs text-muted-foreground mt-4 text-center">
         <a href={`https://github.com/philschatz/drive/commit/${__APP_VERSION__}`} target="_blank" rel="noopener noreferrer" className="hover:underline">{__APP_VERSION__}</a> · built {relativeTime(__BUILD_TIME__)}
@@ -448,11 +417,24 @@ export function Home({ path }: { path?: string }) {
         open={createOpen}
         onOpenChange={setCreateOpen}
         onCreate={handleCreate}
-        onImport={(kind: ImportKind) => {
-          const ref = kind === 'ics' ? icsInputRef : kind === 'xlsx' ? xlsInputRef : jsonInputRef;
-          ref.current?.click();
-        }}
+        importers={importers}
+        onImport={pickFiles}
       />
+
+      {/* Shown while files are dragged over the page. It takes no pointer
+          events: the window listeners in useFileDrop do the work. */}
+      {dragging && (
+        <div
+          data-testid="drop-overlay"
+          className="fixed inset-0 z-50 pointer-events-none bg-background/80 backdrop-blur-sm p-4"
+        >
+          <div className="h-full w-full rounded-3xl border-2 border-dashed border-primary flex flex-col items-center justify-center gap-2 text-center px-6">
+            <span className="material-symbols-outlined text-primary" style={{ fontSize: 48 }}>upload_file</span>
+            <p className="md-title-medium">{importStatus ? 'Wait for the current import to finish' : 'Drop to import'}</p>
+            <p className="md-body-medium text-muted-foreground">{extensionList(importers)}</p>
+          </div>
+        </div>
+      )}
 
       <RenameSheet
         open={!!renameEntry}

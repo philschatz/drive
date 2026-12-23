@@ -42,4 +42,11 @@ export const dataGridPlugin: DocTypePlugin = {
     };
   },
   View: DataGridView,
+  importers: [{
+    label: 'Import .xlsx / .csv',
+    icon: 'grid_on',
+    extensions: ['.xlsx', '.csv'],
+    mimeTypes: ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'text/csv'],
+    import: (file, onProgress) => import('./import-xlsx').then(m => m.importXlsxFile(file, onProgress)),
+  }],
 };

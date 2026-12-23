@@ -11,4 +11,11 @@ export const calendarPlugin: DocTypePlugin = {
   createLabel: 'Calendar',
   createInitialDoc: name => ({ '@type': 'Calendar', name, events: {} }),
   View: Calendar,
+  importers: [{
+    label: 'Import .ics',
+    icon: 'date_range',
+    extensions: ['.ics'],
+    mimeTypes: ['text/calendar'],
+    import: (file, onProgress) => import('./import-ics').then(m => m.importIcsFile(file, onProgress)),
+  }],
 };
