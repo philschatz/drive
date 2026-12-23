@@ -1,10 +1,10 @@
 /**
- * The Lsat engine: pure functions over a question bank and the log of one
+ * The Practice engine: pure functions over a question bank and the log of one
  * learner's answers. No DOM, no Preact, no worker — node-project Jest covers
  * it directly.
  *
- * Nothing here is stored. An Lsat document holds the bank and the log
- * (src/shared/schemas/lsat.ts); how well a skill is known, which wrong
+ * Nothing here is stored. A Practice document holds the bank and the log
+ * (src/shared/schemas/practice.ts); how well a skill is known, which wrong
  * answers keep working on the learner, and what to ask next are worked out
  * from those two every time, so correcting a bank's answer key or flagging a
  * bad question re-scores the past.
@@ -15,9 +15,9 @@
  */
 
 import {
-  lsatText, questionKey,
-  type LsatDocument, type LsatAttempt, type LsatMode,
-} from '../schemas/lsat';
+  practiceText, questionKey,
+  type PracticeDocument, type PracticeAttempt, type PracticeMode,
+} from '../schemas/practice';
 
 // ---------------------------------------------------------------------------
 // The bank, as the views read it
@@ -98,11 +98,11 @@ const isMap = (v: unknown): v is Record<string, any> => !!v && typeof v === 'obj
 const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 /** What tells one loaded bank from the next: its version and when it was imported. */
-export function bankStamp(info: LsatDocument['bank'] | null | undefined): string {
+export function bankStamp(info: PracticeDocument['bank'] | null | undefined): string {
   return `${info?.version ?? ''}@${info?.imported ?? ''}`;
 }
 
-export function readBank(doc: Partial<Pick<LsatDocument, 'bank' | 'skills' | 'traps' | 'sets'>> | null | undefined): Bank {
+export function readBank(doc: Partial<Pick<PracticeDocument, 'bank' | 'skills' | 'traps' | 'sets'>> | null | undefined): Bank {
   const bank: Bank = {
     version: typeof doc?.bank?.version === 'string' ? doc.bank.version : '',
     title: typeof doc?.bank?.title === 'string' ? doc.bank.title : '',
@@ -113,7 +113,7 @@ export function readBank(doc: Partial<Pick<LsatDocument, 'bank' | 'skills' | 'tr
   for (const id of Object.keys(isMap(doc?.traps) ? doc!.traps! : {}).sort(byText)) {
     const t: any = doc!.traps![id];
     if (!isMap(t)) continue;
-    bank.trap[id] = { id, name: typeof t.name === 'string' ? t.name : id, description: lsatText(t.description) };
+    bank.trap[id] = { id, name: typeof t.name === 'string' ? t.name : id, description: practiceText(t.description) };
     bank.traps.push(bank.trap[id]);
   }
 
@@ -130,10 +130,10 @@ export function readBank(doc: Partial<Pick<LsatDocument, 'bank' | 'skills' | 'tr
         key: questionKey(setId, qId),
         set: setId,
         index: typeof q.index === 'number' ? q.index : 0,
-        stem: lsatText(q.stem),
+        stem: practiceText(q.stem),
         choices: q.choices.map((c: any) => ({
-          text: lsatText(c.text),
-          rationale: lsatText(c.rationale),
+          text: practiceText(c.text),
+          rationale: practiceText(c.rationale),
           trap: typeof c.trap === 'string' ? c.trap : '',
         })),
         answer: flagged[0],
@@ -149,7 +149,7 @@ export function readBank(doc: Partial<Pick<LsatDocument, 'bank' | 'skills' | 'tr
       section: typeof s.section === 'string' ? s.section : '',
       kind: typeof s.kind === 'string' ? s.kind : '',
       source: typeof s.source === 'string' ? s.source : '',
-      stimulus: lsatText(s.stimulus),
+      stimulus: practiceText(s.stimulus),
       questions: questions.map(q => q.key),
     };
     for (const q of questions) { bank.question[q.key] = q; bank.keys.push(q.key); }
@@ -165,9 +165,9 @@ export function readBank(doc: Partial<Pick<LsatDocument, 'bank' | 'skills' | 'tr
       name: typeof k.name === 'string' ? k.name : id,
       index: typeof k.index === 'number' ? k.index : 0,
       share: typeof k.share === 'number' ? k.share : null,
-      description: lsatText(k.description),
-      looksLike: lsatText(k.looksLike),
-      method: lsatText(k.method),
+      description: practiceText(k.description),
+      looksLike: practiceText(k.looksLike),
+      method: practiceText(k.method),
       example: typeof k.example === 'string' && bank.question[k.example] ? k.example : null,
     };
   }
@@ -207,7 +207,7 @@ export interface Answer {
   /** Milliseconds since 1970, UTC. */
   at: number;
   ms: number | null;
-  mode: LsatMode;
+  mode: PracticeMode;
   correct: boolean;
   /** The learner had answered this question before. */
   repeat: boolean;
@@ -224,7 +224,7 @@ export interface Progress {
 
 export function readProgress(
   bank: Bank,
-  attempts: Record<string, LsatAttempt> | null | undefined,
+  attempts: Record<string, PracticeAttempt> | null | undefined,
   flagged: Record<string, unknown> | null | undefined,
 ): Progress {
   const flags: Record<string, true> = {};
@@ -233,11 +233,11 @@ export function readProgress(
   const log: Answer[] = [];
   for (const [id, a] of Object.entries(isMap(attempts) ? attempts : {})) {
     if (!isMap(a) || typeof a.at !== 'number') continue;
-    const key = lsatText(a.q);
+    const key = practiceText(a.q);
     const q = bank.question[key];
     if (!q || flags[key] || q.role === 'example') continue;
     if (!Number.isInteger(a.choice) || a.choice < 0 || a.choice >= q.choices.length) continue;
-    const mode = lsatText(a.mode);
+    const mode = practiceText(a.mode);
     log.push({
       id, q: key, choice: a.choice, at: a.at,
       ms: typeof a.ms === 'number' ? a.ms : null,

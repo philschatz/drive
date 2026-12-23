@@ -14,9 +14,9 @@ import { Progress } from '@/components/ui/progress';
 import {
   nextQuestion, reviewQueue,
   type DiagnosticState, type NextQuestion, type Progress as LearnerProgress,
-} from '../../../../shared/lsat/logic';
+} from '../../../../shared/practice/logic';
 import { QuestionTurn, QuestionView, card, letter } from './Question';
-import { Inline } from './LsatText';
+import { Inline } from './PracticeText';
 
 type AnswerFn = (key: string, choice: number, ms: number) => void;
 type FlagFn = (key: string, note: string) => void;

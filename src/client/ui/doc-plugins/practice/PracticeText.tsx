@@ -5,7 +5,7 @@ import { parseInline } from '../sentences/markdown';
  * `**bold**`. A bank comes from a file someone imported, so nothing else is
  * interpreted — a `[link](…)` shows as its text and goes nowhere.
  */
-export function LsatText({ text, className, 'data-testid': testId }: {
+export function PracticeText({ text, className, 'data-testid': testId }: {
   text: string;
   className?: string;
   'data-testid'?: string;

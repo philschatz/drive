@@ -1,8 +1,8 @@
 import { useRef, useState } from 'preact/hooks';
 import { Button } from '@/components/ui/button';
 import { docUrl } from '../../common/doc-urls';
-import type { Bank, Question } from '../../../../shared/lsat/logic';
-import { LsatText, Inline } from './LsatText';
+import type { Bank, Question } from '../../../../shared/practice/logic';
+import { PracticeText, Inline } from './PracticeText';
 
 const LETTERS = 'ABCDEFGHIJ';
 export const letter = (i: number): string => LETTERS[i] ?? String(i + 1);
@@ -45,7 +45,7 @@ export function QuestionView({ bank, question, selected = null, given = null, re
   return (
     <div className="flex flex-col gap-3" data-testid="question" data-key={question.key}>
       {label && <div className="text-xs text-muted-foreground" data-testid="question-label">{label}</div>}
-      <LsatText text={set.stimulus} className="text-sm leading-relaxed" data-testid="stimulus" />
+      <PracticeText text={set.stimulus} className="text-sm leading-relaxed" data-testid="stimulus" />
       <div className="text-sm font-semibold" data-testid="stem"><Inline text={question.stem} /></div>
       <div className="flex flex-col gap-2" role={onSelect && !reveal ? 'radiogroup' : undefined}>
         {question.choices.map((choice, i) => {
@@ -170,11 +170,11 @@ export function QuestionTurn({
 
           {flagging && onFlag ? (
             <div className="flex flex-col gap-2">
-              <label className="text-muted-foreground" htmlFor="lsat-flag-note">
+              <label className="text-muted-foreground" htmlFor="practice-flag-note">
                 What is wrong with it? It will not be asked again or counted in your scores.
               </label>
               <textarea
-                id="lsat-flag-note" data-testid="flag-note" rows={2}
+                id="practice-flag-note" data-testid="flag-note" rows={2}
                 className="rounded-md border bg-transparent p-2 text-sm"
                 value={note} onInput={e => setNote((e.target as HTMLTextAreaElement).value)}
               />

@@ -11,13 +11,13 @@ import { useConfirm } from '../../common/ConfirmSheet';
 import { PillTabs, type PillTab } from '../../common/PillTabs';
 import { docUrl } from '../../common/doc-urls';
 import { Button } from '@/components/ui/button';
-import type { LsatAttempt, LsatBankInfo, LsatFlag, LsatMode } from '../../../../shared/schemas/lsat';
+import type { PracticeAttempt, PracticeBankInfo, PracticeFlag, PracticeMode } from '../../../../shared/schemas/practice';
 import {
   readBank, readProgress, bankStamp, skillStats, trapStats, totals, diagnosticState, reviewQueue, attemptId,
   type Bank,
-} from '../../../../shared/lsat/logic';
-import { importBank, recordAttempt, flagQuestion, resetProgress } from '../../../../shared/lsat/changes';
-import { parseBankFile } from '../../../../shared/lsat/bank-file';
+} from '../../../../shared/practice/logic';
+import { importBank, recordAttempt, flagQuestion, resetProgress } from '../../../../shared/practice/changes';
+import { parseBankFile } from '../../../../shared/practice/bank-file';
 import { SkillsTab, SkillPage } from './Skills';
 import { PracticeTab, DiagnosticTab, ReviewTab } from './Sessions';
 import { card } from './Question';
@@ -28,7 +28,7 @@ import { card } from './Question';
  * hundred kilobytes that change only on import — is deliberately NOT in it.
  */
 const LOG_QUERY =
-  '{ name: (.name // "LSAT"), bank: (.bank // {}), attempts: (.attempts // {}), flagged: (.flagged // {}) }';
+  '{ name: (.name // "Practice"), bank: (.bank // {}), attempts: (.attempts // {}), flagged: (.flagged // {}) }';
 
 /** The bank: read once, and again only when `bank` in the log subscription says it was replaced. */
 const BANK_QUERY =
@@ -43,17 +43,17 @@ function readText(file: File): Promise<string> {
   });
 }
 
-export function Lsat({ docId, skillId, readOnly }: {
+export function Practice({ docId, skillId, readOnly }: {
   docId?: string;
   /** The skill page to show, from the URL (`skill/<id>`). */
   skillId?: string;
   readOnly?: boolean;
 }) {
-  const [name, setName] = useState('LSAT');
+  const [name, setName] = useState('Practice');
   /** null until the document has been read. */
-  const [info, setInfo] = useState<LsatBankInfo | null>(null);
-  const [attempts, setAttempts] = useState<Record<string, LsatAttempt>>({});
-  const [flagged, setFlagged] = useState<Record<string, LsatFlag>>({});
+  const [info, setInfo] = useState<PracticeBankInfo | null>(null);
+  const [attempts, setAttempts] = useState<Record<string, PracticeAttempt>>({});
+  const [flagged, setFlagged] = useState<Record<string, PracticeFlag>>({});
   const [loaded, setLoaded] = useState<{ stamp: string; bank: Bank } | null>(null);
   const [userTab, setUserTab] = useState<string | null>(null);
   /** The one skill being practised, when the learner asked for that. */
@@ -77,7 +77,7 @@ export function Lsat({ docId, skillId, readOnly }: {
       setFlagged(result.flagged || {});
       if (result.name) {
         setName(result.name);
-        document.title = result.name + ' - LSAT';
+        document.title = result.name + ' - Practice';
       }
       onHeads(heads);
     });
@@ -114,11 +114,11 @@ export function Lsat({ docId, skillId, readOnly }: {
   const misses = useMemo(() => (progress ? reviewQueue(progress).length : 0), [progress]);
 
   // ------------------------------------------------------------------
-  // Mutations: the standalone change functions of shared/lsat/changes.ts,
+  // Mutations: the standalone change functions of shared/practice/changes.ts,
   // with the time and the id computed here and passed in.
   // ------------------------------------------------------------------
 
-  const answer = useCallback((mode: LsatMode) => (key: string, choice: number, ms: number) => {
+  const answer = useCallback((mode: PracticeMode) => (key: string, choice: number, ms: number) => {
     if (!canEditRef.current || !docId) return;
     const at = Date.now();
     updateDoc(docId, recordAttempt, immutableString, attemptId(at, Math.random().toString(36).slice(2)), key, choice, at, mode, ms);
@@ -166,10 +166,10 @@ export function Lsat({ docId, skillId, readOnly }: {
 
   const rename = (value: string) => {
     if (!docId || !canEdit) return;
-    const newName = value.trim() || 'LSAT';
+    const newName = value.trim() || 'Practice';
     setName(newName);
     updateDoc(docId, (d, name) => { d.name = name; }, newName);
-    document.title = newName + ' - LSAT';
+    document.title = newName + ' - Practice';
   };
 
   // ------------------------------------------------------------------
@@ -241,11 +241,11 @@ export function Lsat({ docId, skillId, readOnly }: {
           )}
 
           {!bank || !progress || !sums || !diagnostic ? null : bank.keys.length === 0 ? (
-            <div className={card + ' mt-4'} data-testid="lsat-no-bank">
+            <div className={card + ' mt-4'} data-testid="practice-no-bank">
               <div className="text-sm">
                 <div className="font-semibold">No questions yet</div>
                 <div className="text-muted-foreground mt-1">
-                  An LSAT practice document holds a bank of questions, each tagged with the skills it tests, and the record
+                  A practice document holds a bank of questions, each tagged with the skills it tests, and the record
                   of your answers. Import a question bank (a .json file) to start.
                 </div>
               </div>
@@ -269,7 +269,7 @@ export function Lsat({ docId, skillId, readOnly }: {
             )
           ) : (
             <>
-              <PillTabs tabs={tabs} active={activeTab} onSelect={setUserTab} data-testid="lsat-tabs" />
+              <PillTabs tabs={tabs} active={activeTab} onSelect={setUserTab} data-testid="practice-tabs" />
               {activeTab === 'skills' && (
                 <SkillsTab
                   docId={docId!} bank={bank} stats={stats} traps={traps} totals={sums}

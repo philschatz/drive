@@ -1,5 +1,5 @@
 /**
- * Reading a question-bank file: a whole Lsat document as JSON, of which
+ * Reading a question-bank file: a whole Practice document as JSON, of which
  * only the bank half is taken. Whatever log the file carries belongs to
  * whoever made it and is ignored.
  *
@@ -8,7 +8,7 @@
  * replaces everything the learner practises on.
  */
 import { validateDocument } from '../schemas';
-import { LSAT_TYPE } from '../schemas/lsat';
+import { PRACTICE_TYPE } from '../schemas/practice';
 import type { BankFile } from './changes';
 
 export type BankFileResult =
@@ -25,11 +25,11 @@ export function parseBankFile(text: string): BankFileResult {
   } catch {
     return { ok: false, problems: ['This is not a JSON file.'] };
   }
-  if (!data || typeof data !== 'object' || Array.isArray(data) || data['@type'] !== LSAT_TYPE) {
-    return { ok: false, problems: [`This is not a question bank: its "@type" is not "${LSAT_TYPE}".`] };
+  if (!data || typeof data !== 'object' || Array.isArray(data) || data['@type'] !== PRACTICE_TYPE) {
+    return { ok: false, problems: [`This is not a question bank: its "@type" is not "${PRACTICE_TYPE}".`] };
   }
   const file: BankFile = { bank: data.bank, skills: data.skills, traps: data.traps, sets: data.sets };
-  const errors = validateDocument({ '@type': LSAT_TYPE, name: 'Bank', ...file, attempts: {}, flagged: {} })
+  const errors = validateDocument({ '@type': PRACTICE_TYPE, name: 'Bank', ...file, attempts: {}, flagged: {} })
     .filter(e => e.kind !== 'warning');
   if (errors.length > 0) {
     const problems = errors.slice(0, SHOWN).map(e => `${e.path.join('.') || 'file'}: ${e.message}`);

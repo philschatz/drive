@@ -1,5 +1,5 @@
 /**
- * Every change to an Lsat document, as a standalone function.
+ * Every change to a Practice document, as a standalone function.
  *
  * The UI sends these to the worker through `updateDoc(docId, fn, ...args)`,
  * which ships `fn.toString()` and rebuilds it with `new Function` — so each
@@ -12,10 +12,10 @@
  * Automerge rules that apply inside: never store `undefined` (omit the key),
  * and never assign an object read from the document to another place in it.
  */
-import type { LsatDocument, LsatMode } from '../schemas/lsat';
+import type { PracticeDocument, PracticeMode } from '../schemas/practice';
 
-/** The half of an Lsat document an import takes from a file. The log is the learner's and stays. */
-export type BankFile = Pick<LsatDocument, 'bank' | 'skills' | 'traps' | 'sets'>;
+/** The half of a Practice document an import takes from a file. The log is the learner's and stays. */
+export type BankFile = Pick<PracticeDocument, 'bank' | 'skills' | 'traps' | 'sets'>;
 
 /**
  * Replace the whole bank, in one change, and leave the log alone: an answer
@@ -24,11 +24,11 @@ export type BankFile = Pick<LsatDocument, 'bank' | 'skills' | 'traps' | 'sets'>;
  *
  * `wrap` stores a string as an Automerge ImmutableString (pass worker-api's
  * `immutableString`; the engine's `changeDoc` offers the same). Every text of
- * the bank goes through it — see the load times in schemas/lsat.ts.
- * `imported` is the time, in milliseconds since 1970. Refuses a document that is not an Lsat.
+ * the bank goes through it — see the load times in schemas/practice.ts.
+ * `imported` is the time, in milliseconds since 1970. Refuses a document that is not a Practice document.
  */
 export function importBank(d: any, wrap: (s: string) => unknown, file: BankFile, imported: number): void {
-  if (d['@type'] !== 'Lsat') return;
+  if (d['@type'] !== 'Practice') return;
   const text = (v: any) => wrap(typeof v === 'string' ? v : v && typeof v.val === 'string' ? v.val : '');
   const has = (v: any) => v !== undefined && v !== null;
 
@@ -94,7 +94,7 @@ export function importBank(d: any, wrap: (s: string) => unknown, file: BankFile,
  * the mode are stored as ImmutableStrings, which keeps the log small.
  */
 export function recordAttempt(
-  d: any, wrap: (s: string) => unknown, id: string, q: string, choice: number, at: number, mode: LsatMode, ms: number | null,
+  d: any, wrap: (s: string) => unknown, id: string, q: string, choice: number, at: number, mode: PracticeMode, ms: number | null,
 ): void {
   if (!d.attempts) d.attempts = {};
   if (id in d.attempts) return;

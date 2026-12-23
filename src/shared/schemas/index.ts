@@ -29,7 +29,7 @@ import { countersSchemaPlugin } from './counters';
 import { sentencesSchemaPlugin } from './sentences';
 import { kitchenSchemaPlugin } from './kitchen';
 import { timelineSchemaPlugin } from './timeline';
-import { lsatSchemaPlugin } from './lsat';
+import { practiceSchemaPlugin } from './practice';
 import { driveSettingsSchemaPlugin, DRIVE_SETTINGS_TYPE, createDriveSettingsDocJson } from './drive-settings';
 
 /** DriveSettings special-case surface shared with the engine (type + fresh-doc seed). */
@@ -47,7 +47,7 @@ export const SCHEMA_PLUGINS: DocSchemaPlugin[] = [
   sentencesSchemaPlugin,
   kitchenSchemaPlugin,
   timelineSchemaPlugin,
-  lsatSchemaPlugin,
+  practiceSchemaPlugin,
   driveSettingsSchemaPlugin,
 ];
 

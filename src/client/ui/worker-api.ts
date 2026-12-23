@@ -57,7 +57,7 @@ export const richText: (d: any, path: (string | number)[], ops: RichTextOp[]) =>
  * Worker-substituted like `richText`: pass this ref as an updateDoc arg and the
  * callback receives a function that stores a string as an Automerge
  * ImmutableString — one scalar instead of a collaborative text, for strings
- * written once and never edited in place (an Lsat bank's text). A reader
+ * written once and never edited in place (a Practice bank's text). A reader
  * gets it back as `{ val }`.
  *
  *   updateDoc(docId, (d, wrap, key, s) => { d.thumbs[key] = wrap(s); }, immutableString, key, s);

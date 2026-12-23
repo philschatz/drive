@@ -1530,7 +1530,7 @@ export class EngineCore {
           richText: (d: any, path: (string | number)[], ops: RichTextOp[]) =>
             applyRichTextOps(this.Automerge, d, path, ops),
           // A string stored as one scalar, with no per-character ops: for text
-          // written once and never edited in place (see schemas/lsat.ts).
+          // written once and never edited in place (see schemas/practice.ts).
           immutableString: (s: string) => new this.Automerge.ImmutableString(s),
         };
         const argVals = (msg.args as any[]).map((a: any) =>

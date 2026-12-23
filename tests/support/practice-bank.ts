@@ -1,14 +1,14 @@
 /**
- * An invented question bank for the Lsat tests (schema, logic, change
+ * An invented question bank for the Practice tests (schema, logic, change
  * functions, views): small and regular, so a test can say what it expects by
  * arithmetic. Every question has five choices, B is right unless a spec says
  * otherwise, and the wrong choices alternate between the bank's two traps. A
  * set of one question gives it no `index`, as a bank file would not.
  */
 import {
-  createLsatDoc,
-  type LsatAttempt, type LsatChoice, type LsatDocument, type LsatMode, type LsatQuestion, type LsatSet,
-} from '../../src/shared/schemas/lsat';
+  createPracticeDoc,
+  type PracticeAttempt, type PracticeChoice, type PracticeDocument, type PracticeMode, type PracticeQuestion, type PracticeSet,
+} from '../../src/shared/schemas/practice';
 
 export interface QuestionSpec {
   skills: string[];
@@ -21,12 +21,12 @@ export interface QuestionSpec {
 const LETTERS = ['A', 'B', 'C', 'D', 'E'];
 
 /** Question `n` (from 1) of a set; `index` is given only when the set has several. */
-export function question(n: number, spec: QuestionSpec, index?: number): LsatQuestion {
+export function question(n: number, spec: QuestionSpec, index?: number): PracticeQuestion {
   const answer = spec.answer ?? 1;
-  const choices = LETTERS.map((l, i): LsatChoice => (i === answer
+  const choices = LETTERS.map((l, i): PracticeChoice => (i === answer
     ? { text: `Choice ${l}`, rationale: `${l} is right.`, answer: true }
     : { text: `Choice ${l}`, rationale: `${l} is wrong.`, trap: i % 2 === 0 ? 'reversal' : 'beside-the-point' }));
-  const q: LsatQuestion = {
+  const q: PracticeQuestion = {
     stem: `Which choice is right (${n})?`,
     choices,
     skills: Object.fromEntries(spec.skills.map(s => [s, true as const])),
@@ -37,7 +37,7 @@ export function question(n: number, spec: QuestionSpec, index?: number): LsatQue
   return q;
 }
 
-export function questionSet(id: string, specs: QuestionSpec[], section = 'Logic'): LsatSet {
+export function questionSet(id: string, specs: QuestionSpec[], section = 'Logic'): PracticeSet {
   return {
     section,
     kind: specs.length > 1 ? 'passage' : 'argument',
@@ -65,11 +65,11 @@ export const STANDARD_SETS: Record<string, QuestionSpec[]> = {
 };
 
 /**
- * An Lsat document holding the invented bank. `sets` replaces the standard
+ * A Practice document holding the invented bank. `sets` replaces the standard
  * sets (the five skills and two traps stay), for a test that needs its own.
  */
-export function lsatDoc(sets: Record<string, QuestionSpec[]> = STANDARD_SETS): LsatDocument {
-  const doc = createLsatDoc('LSAT practice');
+export function practiceDoc(sets: Record<string, QuestionSpec[]> = STANDARD_SETS): PracticeDocument {
+  const doc = createPracticeDoc('Logic practice');
   doc.bank = { version: 'v1', title: 'Invented bank', secondsPerQuestion: 80 };
   doc.skills = {
     flaw: { axis: 'task', section: 'Logic', name: 'Find the flaw', index: 0, share: 0.5, description: 'Say where the argument goes *wrong*.', looksLike: 'It asks for the error.', method: 'Find the gap first.' },
@@ -96,8 +96,8 @@ export const minute = (i: number): number => Date.UTC(2026, 11, 16, 9, i);
  * A log: each entry is `[question, choice]` or `[question, choice, mode]`,
  * a minute apart in the order given, under ids a00, a01, …
  */
-export function attempts(entries: [q: string, choice: number, mode?: LsatMode][]): Record<string, LsatAttempt> {
-  const log: Record<string, LsatAttempt> = {};
+export function attempts(entries: [q: string, choice: number, mode?: PracticeMode][]): Record<string, PracticeAttempt> {
+  const log: Record<string, PracticeAttempt> = {};
   entries.forEach(([q, choice, mode], i) => {
     log[`a${String(i).padStart(2, '0')}`] = { q, choice, at: minute(i), ms: 60000, mode: mode ?? 'practice' };
   });

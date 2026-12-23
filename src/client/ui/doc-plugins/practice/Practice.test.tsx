@@ -1,11 +1,11 @@
 import { render, screen, fireEvent, waitFor } from '@testing-library/preact';
 
-// In-memory + jq mock so the real Lsat container runs in jsdom.
+// In-memory + jq mock so the real Practice container runs in jsdom.
 jest.mock('../../worker-api');
 import * as api from '../../worker-api';
-import { Lsat } from './Lsat';
-import { createLsatDoc, lsatText, type LsatDocument } from '../../../../shared/schemas/lsat';
-import { lsatDoc, attempts } from '../../../../../tests/support/lsat-bank';
+import { Practice } from './Practice';
+import { createPracticeDoc, practiceText, type PracticeDocument } from '../../../../shared/schemas/practice';
+import { practiceDoc, attempts } from '../../../../../tests/support/practice-bank';
 
 const mock = api as any;
 
@@ -13,7 +13,7 @@ const mock = api as any;
 // real module and fail everything below for unrelated-looking reasons.
 it('uses the manual worker-api mock', () => expect(mock.__isMock).toBe(true));
 
-const DOC = 'doc-lsat';
+const DOC = 'doc-practice';
 const RIGHT = 1; // the fixture's right choice (B)
 const WRONG = 0; // choice A, which carries the 'reversal' trap
 
@@ -22,7 +22,7 @@ const $$ = (testId: string) => Array.from(document.querySelectorAll(`[data-testi
 const click = (testId: string) => fireEvent.click($(testId)!);
 const tab = (id: string) => fireEvent.click(document.querySelector(`[data-tab="${id}"]`)!);
 const shownKey = () => $('question')?.getAttribute('data-key');
-const stored = (): LsatDocument => mock.__getDoc(DOC);
+const stored = (): PracticeDocument => mock.__getDoc(DOC);
 
 /**
  * Choose a file in the hidden bank input. Not `fireEvent.change`: under
@@ -42,50 +42,50 @@ const answerWith = (choice: number) => {
   click('commit');
 };
 
-const renderLsat = async (props: { skillId?: string; readOnly?: boolean } = {}) => {
-  const utils = render(<Lsat docId={DOC} {...props} />);
+const renderPractice = async (props: { skillId?: string; readOnly?: boolean } = {}) => {
+  const utils = render(<Practice docId={DOC} {...props} />);
   await waitFor(() => expect(
-    document.querySelector('[data-testid="lsat-tabs"], [data-testid="lsat-no-bank"], [data-testid="skill-page"], [data-testid="skill-missing"]'),
+    document.querySelector('[data-testid="practice-tabs"], [data-testid="practice-no-bank"], [data-testid="skill-page"], [data-testid="skill-missing"]'),
   ).toBeTruthy());
   return utils;
 };
 
-describe('Lsat container', () => {
+describe('Practice container', () => {
   beforeEach(() => {
     mock.__reset();
     window.location.hash = '';
   });
 
   it('opens on the skills, grouped by section, with the diagnostic on offer', async () => {
-    mock.__setDoc(DOC, lsatDoc());
-    await renderLsat();
+    mock.__setDoc(DOC, practiceDoc());
+    await renderPractice();
 
     expect($$('skill-group').map(g => g.querySelector('h2')!.textContent)).toEqual(['Logic', 'Reading']);
     expect($$('skill-row').map(r => r.getAttribute('data-skill'))).toEqual(['flaw', 'assumption', 'weaken', 'cause', 'main']);
     expect($$('skill-row').every(r => r.getAttribute('data-mastery') === 'new')).toBe(true);
     expect($('totals')!.textContent).toBe('10 questions, none answered yet.');
     expect($('diagnostic-offer')!.textContent).toContain('4 questions');
-    expect(document.title).toBe('LSAT practice - LSAT');
+    expect(document.title).toBe('Logic practice - Practice');
 
     click('start-diagnostic');
     expect($('diagnostic-progress')!.textContent).toBe('Question 1 of 4');
   });
 
   it('imports a question bank into an empty document, as immutable text', async () => {
-    mock.__setDoc(DOC, createLsatDoc('Mine'));
-    await renderLsat();
-    expect($('lsat-no-bank')).toBeTruthy();
-    expect($('lsat-tabs')).toBeNull();
+    mock.__setDoc(DOC, createPracticeDoc('Mine'));
+    await renderPractice();
+    expect($('practice-no-bank')).toBeTruthy();
+    expect($('practice-tabs')).toBeNull();
 
-    chooseFile(lsatDoc());
-    await waitFor(() => expect($('lsat-tabs')).toBeTruthy());
+    chooseFile(practiceDoc());
+    await waitFor(() => expect($('practice-tabs')).toBeTruthy());
 
     const doc = stored();
     expect(doc.name).toBe('Mine');
     expect(doc.bank).toMatchObject({ version: 'v1', title: 'Invented bank' });
     expect(doc.bank.imported).toEqual(expect.any(Number));
     // What the worker stores as an ImmutableString reaches a reader as { val }.
-    expect(doc.sets.f1.stimulus).toEqual({ val: lsatText(lsatDoc().sets.f1.stimulus) });
+    expect(doc.sets.f1.stimulus).toEqual({ val: practiceText(practiceDoc().sets.f1.stimulus) });
     expect(doc.sets.f1.questions['1'].choices[0].text).toEqual({ val: 'Choice A' });
     expect($$('skill-row')).toHaveLength(5);
 
@@ -107,12 +107,12 @@ describe('Lsat container', () => {
       return real(docId, filter, (result: unknown, ...rest: unknown[]) => { last.set(key, result); cb(result, ...rest); }, onError, opts);
     }) as any);
     try {
-      mock.__setDoc(DOC, createLsatDoc('Fresh'));
-      await renderLsat();
-      expect($('lsat-no-bank')).toBeTruthy();
+      mock.__setDoc(DOC, createPracticeDoc('Fresh'));
+      await renderPractice();
+      expect($('practice-no-bank')).toBeTruthy();
 
-      chooseFile(lsatDoc());
-      await waitFor(() => expect($('lsat-tabs')).toBeTruthy());
+      chooseFile(practiceDoc());
+      await waitFor(() => expect($('practice-tabs')).toBeTruthy());
       expect($('totals')!.textContent).toBe('10 questions, none answered yet.');
     } finally {
       spy.mockRestore();
@@ -120,9 +120,9 @@ describe('Lsat container', () => {
   });
 
   it('refuses a file that is not a valid bank and says why', async () => {
-    mock.__setDoc(DOC, createLsatDoc('Mine'));
-    await renderLsat();
-    const bad: any = lsatDoc();
+    mock.__setDoc(DOC, createPracticeDoc('Mine'));
+    await renderPractice();
+    const bad: any = practiceDoc();
     bad.sets.f1.questions['1'].choices[3].answer = true;
     chooseFile(bad);
     await waitFor(() => expect($('import-problems')).toBeTruthy());
@@ -131,12 +131,12 @@ describe('Lsat container', () => {
   });
 
   it('asks before replacing a bank, and keeps the answers', async () => {
-    const doc = lsatDoc();
+    const doc = practiceDoc();
     doc.attempts = attempts([['f1/1', RIGHT]]);
     mock.__setDoc(DOC, doc);
-    await renderLsat();
+    await renderPractice();
 
-    const next = lsatDoc({ f1: [{ skills: ['flaw'] }], n1: [{ skills: ['assumption'] }] });
+    const next = practiceDoc({ f1: [{ skills: ['flaw'] }], n1: [{ skills: ['assumption'] }] });
     next.bank.title = 'Smaller bank';
     chooseFile(next);
     await waitFor(() => expect(screen.getByText('Replace the question bank?')).toBeTruthy());
@@ -149,8 +149,8 @@ describe('Lsat container', () => {
   });
 
   it('records an answer and then explains every choice', async () => {
-    mock.__setDoc(DOC, lsatDoc());
-    await renderLsat();
+    mock.__setDoc(DOC, practiceDoc());
+    await renderPractice();
     tab('practice');
     const key = shownKey()!;
     expect($('feedback')).toBeNull();
@@ -181,8 +181,8 @@ describe('Lsat container', () => {
   });
 
   it('names the trap behind a wrong answer and lists it under the skills', async () => {
-    mock.__setDoc(DOC, lsatDoc());
-    await renderLsat();
+    mock.__setDoc(DOC, practiceDoc());
+    await renderPractice();
     tab('practice');
     answerWith(WRONG);
     expect($('verdict')!.textContent).toBe('Not A. The answer is B.');
@@ -197,8 +197,8 @@ describe('Lsat container', () => {
   });
 
   it('skips a question without logging anything', async () => {
-    mock.__setDoc(DOC, lsatDoc());
-    await renderLsat();
+    mock.__setDoc(DOC, practiceDoc());
+    await renderPractice();
     tab('practice');
     const key = shownKey();
     click('skip');
@@ -207,8 +207,8 @@ describe('Lsat container', () => {
   });
 
   it('runs the diagnostic without feedback and shows the results at the end', async () => {
-    mock.__setDoc(DOC, lsatDoc());
-    await renderLsat();
+    mock.__setDoc(DOC, practiceDoc());
+    await renderPractice();
     tab('diagnostic');
 
     const plan = ['a1/1', 'f1/1', 'p1/1', 'w1/1'];
@@ -223,7 +223,7 @@ describe('Lsat container', () => {
       expect($('feedback')).toBeNull();
       if (i < 3) expect(document.querySelector('[data-testid^="rationale-"]')).toBeNull();
     }
-    expect(Object.values(stored().attempts).map(a => [lsatText(a.q), a.choice, lsatText(a.mode)])).toEqual(plan.map((q, i) => [q, given[i], 'diagnostic']));
+    expect(Object.values(stored().attempts).map(a => [practiceText(a.q), a.choice, practiceText(a.mode)])).toEqual(plan.map((q, i) => [q, given[i], 'diagnostic']));
 
     expect($('diagnostic-score')!.textContent).toBe('You got 3 of 4.');
     expect($$('diagnostic-row').map(r => [r.getAttribute('data-key'), r.getAttribute('data-correct')]))
@@ -239,10 +239,10 @@ describe('Lsat container', () => {
   });
 
   it('carries on a half-done diagnostic from the log', async () => {
-    const doc = lsatDoc();
+    const doc = practiceDoc();
     doc.attempts = attempts([['a1/1', RIGHT, 'diagnostic'], ['f1/1', RIGHT, 'diagnostic']]);
     mock.__setDoc(DOC, doc);
-    await renderLsat();
+    await renderPractice();
     expect(document.querySelector('[data-tab="diagnostic"]')!.textContent).toBe('Diagnostic2');
     tab('diagnostic');
     expect($('diagnostic-progress')!.textContent).toBe('Question 3 of 4');
@@ -251,8 +251,8 @@ describe('Lsat container', () => {
 
   it('takes a flagged question out of the scores and never asks it again', async () => {
     const sets = { only: [{ skills: ['flaw'] }], other: [{ skills: ['flaw'] }] };
-    mock.__setDoc(DOC, lsatDoc(sets));
-    await renderLsat();
+    mock.__setDoc(DOC, practiceDoc(sets));
+    await renderPractice();
     tab('practice');
     const key = shownKey()!;
     answerWith(WRONG);
@@ -273,10 +273,10 @@ describe('Lsat container', () => {
   });
 
   it('reviews the misses until each is answered right', async () => {
-    const doc = lsatDoc();
+    const doc = practiceDoc();
     doc.attempts = attempts([['f1/1', WRONG], ['a1/1', WRONG], ['f2/1', RIGHT]]);
     mock.__setDoc(DOC, doc);
-    await renderLsat();
+    await renderPractice();
     expect(document.querySelector('[data-tab="review"]')!.textContent).toBe('Review2');
     tab('review');
     expect(shownKey()).toBe('f1/1');
@@ -296,8 +296,8 @@ describe('Lsat container', () => {
   });
 
   it('shows a skill page with its worked example, and practises that skill from it', async () => {
-    mock.__setDoc(DOC, lsatDoc());
-    const { rerender } = await renderLsat({ skillId: 'flaw' });
+    mock.__setDoc(DOC, practiceDoc());
+    const { rerender } = await renderPractice({ skillId: 'flaw' });
     expect($('skill-page')!.querySelector('h2')!.textContent).toBe('Find the flaw');
     expect($('skill-description')!.querySelector('em')!.textContent).toBe('wrong');
     expect($('skill-page')!.textContent).toContain('It asks for the error.');
@@ -310,7 +310,7 @@ describe('Lsat container', () => {
 
     click('practise-skill');
     expect(window.location.hash).toBe(`#/d/${DOC}`);
-    rerender(<Lsat docId={DOC} />);
+    rerender(<Practice docId={DOC} />);
     expect($('practice-focus')!.textContent).toContain('Practising Find the flaw');
     for (let i = 0; i < 6; i++) {
       expect(['f1/1', 'f2/1', 'f3/1']).toContain(shownKey());
@@ -321,16 +321,16 @@ describe('Lsat container', () => {
   });
 
   it('says so when the URL names a skill the bank does not have', async () => {
-    mock.__setDoc(DOC, lsatDoc());
-    await renderLsat({ skillId: 'juggling' });
+    mock.__setDoc(DOC, practiceDoc());
+    await renderPractice({ skillId: 'juggling' });
     expect($('skill-missing')).toBeTruthy();
   });
 
   it('offers nothing to press when read-only', async () => {
-    const doc = lsatDoc();
+    const doc = practiceDoc();
     doc.attempts = attempts([['f1/1', WRONG]]);
     mock.__setDoc(DOC, doc);
-    const { unmount } = await renderLsat({ readOnly: true });
+    const { unmount } = await renderPractice({ readOnly: true });
     expect($('diagnostic-offer')).toBeNull();
     for (const id of ['practice', 'diagnostic', 'review']) {
       tab(id);
@@ -341,15 +341,15 @@ describe('Lsat container', () => {
     }
     unmount();
 
-    await renderLsat({ skillId: 'flaw', readOnly: true });
+    await renderPractice({ skillId: 'flaw', readOnly: true });
     expect($('practise-skill')).toBeNull();
     expect(mock.__getDoc(DOC).attempts).toEqual(doc.attempts);
   });
 
   it('shows no import button on an empty read-only document', async () => {
-    mock.__setDoc(DOC, createLsatDoc('Mine'));
-    await renderLsat({ readOnly: true });
-    expect($('lsat-no-bank')).toBeTruthy();
+    mock.__setDoc(DOC, createPracticeDoc('Mine'));
+    await renderPractice({ readOnly: true });
+    expect($('practice-no-bank')).toBeTruthy();
     expect($('import-bank')).toBeNull();
   });
 });

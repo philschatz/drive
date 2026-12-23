@@ -1,5 +1,5 @@
 {
-  "@type": "Lsat",
+  "@type": "Practice",
   "name": "LSAT practice (sample)",
   "bank": { "version": "sample-1", "title": "Seven sample questions", "secondsPerQuestion": 85 },
   "skills": {

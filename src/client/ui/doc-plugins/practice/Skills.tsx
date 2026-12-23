@@ -4,8 +4,8 @@ import { docUrl } from '../../common/doc-urls';
 import {
   skillGroups,
   type Bank, type Mastery, type Skill, type SkillStat, type Totals, type TrapStat,
-} from '../../../../shared/lsat/logic';
-import { LsatText, Inline } from './LsatText';
+} from '../../../../shared/practice/logic';
+import { PracticeText, Inline } from './PracticeText';
 import { QuestionView, card } from './Question';
 
 const MASTERY_LABEL: Record<Mastery, string> = {
@@ -134,17 +134,17 @@ export function SkillPage({ docId, bank, skill, stat, canEdit, onPractise }: {
         {skill.section} · {MASTERY_LABEL[stat.mastery]} · {record(stat)}
       </div>
 
-      <LsatText text={skill.description} className="text-sm leading-relaxed mb-4" data-testid="skill-description" />
+      <PracticeText text={skill.description} className="text-sm leading-relaxed mb-4" data-testid="skill-description" />
       {skill.looksLike && (
         <section className="mb-4">
           <h3 className="text-sm font-semibold mb-1">How to spot it</h3>
-          <LsatText text={skill.looksLike} className="text-sm leading-relaxed" />
+          <PracticeText text={skill.looksLike} className="text-sm leading-relaxed" />
         </section>
       )}
       {skill.method && (
         <section className="mb-4">
           <h3 className="text-sm font-semibold mb-1">How to go about it</h3>
-          <LsatText text={skill.method} className="text-sm leading-relaxed" />
+          <PracticeText text={skill.method} className="text-sm leading-relaxed" />
         </section>
       )}
 

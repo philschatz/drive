@@ -1,5 +1,5 @@
 /**
- * Every Lsat change function, rebuilt from its source text the way the
+ * Every Practice change function, rebuilt from its source text the way the
  * worker rebuilds an updateDoc callback, and run inside a real Automerge
  * change. This catches what the jsdom mock of updateDoc cannot: a closure or
  * import the rebuilt function no longer sees, an `undefined` value, or a
@@ -8,9 +8,9 @@
 import * as Automerge from '@automerge/automerge';
 import * as changes from './changes';
 import { readBank, readProgress, skillStats } from './logic';
-import { createLsatDoc, lsatText } from '../schemas/lsat';
+import { createPracticeDoc, practiceText } from '../schemas/practice';
 import { validateDocument } from '../schemas';
-import { lsatDoc, minute, type QuestionSpec } from '../../../tests/support/lsat-bank';
+import { practiceDoc, minute, type QuestionSpec } from '../../../tests/support/practice-bank';
 
 /** As the worker does: `new Function('return ' + fnSource)()`. */
 const rebuilt = <F extends (...a: any[]) => any>(fn: F): F => new Function('return ' + fn.toString())();
@@ -22,13 +22,13 @@ function run<A extends unknown[]>(doc: Automerge.Doc<any>, fn: (d: any, ...a: A)
 
 /** What the engine substitutes for worker-api's `immutableString`. */
 const wrap = (s: string) => new Automerge.ImmutableString(s);
-const fresh = () => Automerge.from<any>(createLsatDoc('Mine'));
+const fresh = () => Automerge.from<any>(createPracticeDoc('Mine'));
 const plain = (doc: Automerge.Doc<any>) => Automerge.toJS(doc);
 const errors = (doc: Automerge.Doc<any>) => validateDocument(plain(doc)).filter(e => e.kind !== 'warning');
 /** The document as a reader on another thread gets it: ImmutableStrings arrive as `{ val }`. */
 const posted = (doc: Automerge.Doc<any>) => structuredClone(plain(doc));
 
-describe('Lsat changes, rebuilt as the worker rebuilds them', () => {
+describe('Practice changes, rebuilt as the worker rebuilds them', () => {
   it('every export is self-contained', () => {
     const names = Object.entries(changes).filter(([, fn]) => typeof fn === 'function').map(([name]) => name);
     expect(names.sort()).toEqual(['clearFlag', 'flagQuestion', 'importBank', 'recordAttempt', 'resetProgress']);
@@ -36,7 +36,7 @@ describe('Lsat changes, rebuilt as the worker rebuilds them', () => {
   });
 
   it('importBank stores every text as an ImmutableString and the rest as it was', () => {
-    const file = lsatDoc();
+    const file = practiceDoc();
     const doc = run(fresh(), changes.importBank, wrap, file, minute(0));
     expect(errors(doc)).toEqual([]);
 
@@ -59,11 +59,11 @@ describe('Lsat changes, rebuilt as the worker rebuilds them', () => {
     // Read back through the reader every view uses, the bank is the file.
     const bank = readBank(posted(doc));
     expect(bank).toEqual(readBank(file));
-    expect(bank.sets.f1.stimulus).toBe(lsatText(file.sets.f1.stimulus));
+    expect(bank.sets.f1.stimulus).toBe(practiceText(file.sets.f1.stimulus));
   });
 
   it('importBank accepts a file whose text is already wrapped, and one with the optional parts missing', () => {
-    const file: any = posted(run(fresh(), changes.importBank, wrap, lsatDoc(), minute(0)));
+    const file: any = posted(run(fresh(), changes.importBank, wrap, practiceDoc(), minute(0)));
     for (const c of file.sets.f1.questions['1'].choices) { delete c.rationale; delete c.trap; }
     delete file.sets.f1.kind;
     delete file.bank.secondsPerQuestion;
@@ -75,7 +75,7 @@ describe('Lsat changes, rebuilt as the worker rebuilds them', () => {
   });
 
   it('importBank replaces the bank and keeps the log, which the new answer key re-scores', () => {
-    let doc = run(fresh(), changes.importBank, wrap, lsatDoc(), minute(0));
+    let doc = run(fresh(), changes.importBank, wrap, practiceDoc(), minute(0));
     doc = run(doc, changes.recordAttempt, wrap, 'a1', 'f1/1', 0, minute(1), 'practice', 41234.6);
     doc = run(doc, changes.recordAttempt, wrap, 'a2', 'w1/1', 1, minute(2), 'practice', null);
     doc = run(doc, changes.flagQuestion, 'a1/1', minute(3), 'Two right answers.');
@@ -86,7 +86,7 @@ describe('Lsat changes, rebuilt as the worker rebuilds them', () => {
     expect(scored(doc).flaw).toMatchObject({ answers: 1, correct: 0 });
 
     const sets: Record<string, QuestionSpec[]> = { f1: [{ skills: ['flaw'], answer: 0 }], n1: [{ skills: ['assumption'] }] };
-    const next = lsatDoc(sets);
+    const next = practiceDoc(sets);
     next.bank.version = 'v2';
     doc = run(doc, changes.importBank, wrap, next, minute(4));
     expect(Object.keys(plain(doc).sets)).toEqual(['f1', 'n1']);
@@ -99,11 +99,11 @@ describe('Lsat changes, rebuilt as the worker rebuilds them', () => {
 
   it('importBank refuses a document of another type', () => {
     const other = Automerge.from<any>({ '@type': 'TaskList', name: 'Chores', tasks: {} });
-    expect(plain(run(other, changes.importBank, wrap, lsatDoc(), minute(0)))).toEqual({ '@type': 'TaskList', name: 'Chores', tasks: {} });
+    expect(plain(run(other, changes.importBank, wrap, practiceDoc(), minute(0)))).toEqual({ '@type': 'TaskList', name: 'Chores', tasks: {} });
   });
 
   it('recordAttempt stores the choice, its key and mode as ImmutableStrings, rounds the time, and never overwrites', () => {
-    let doc = run(fresh(), changes.importBank, wrap, lsatDoc(), minute(0));
+    let doc = run(fresh(), changes.importBank, wrap, practiceDoc(), minute(0));
     doc = run(doc, changes.recordAttempt, wrap, 'a1', 'f1/1', 3, minute(1), 'diagnostic', 41234.6);
     doc = run(doc, changes.recordAttempt, wrap, 'a2', 'f2/1', 1, minute(2), 'review', null);
     doc = run(doc, changes.recordAttempt, wrap, 'a1', 'f3/1', 0, minute(3), 'practice', 5);
@@ -117,14 +117,14 @@ describe('Lsat changes, rebuilt as the worker rebuilds them', () => {
   });
 
   it('recordAttempt and flagQuestion mend a document that lost its log', () => {
-    let doc = Automerge.from<any>({ '@type': 'Lsat', name: 'Bare' });
+    let doc = Automerge.from<any>({ '@type': 'Practice', name: 'Bare' });
     doc = run(doc, changes.recordAttempt, wrap, 'a1', 'f1/1', 0, minute(1), 'practice', null);
     doc = run(doc, changes.flagQuestion, 'f1/1', minute(2), '');
     expect(posted(doc)).toMatchObject({ attempts: { a1: { q: { val: 'f1/1' } } }, flagged: { 'f1/1': { note: '' } } });
   });
 
   it('flagQuestion, clearFlag, resetProgress', () => {
-    let doc = run(fresh(), changes.importBank, wrap, lsatDoc(), minute(0));
+    let doc = run(fresh(), changes.importBank, wrap, practiceDoc(), minute(0));
     doc = run(doc, changes.recordAttempt, wrap, 'a1', 'f1/1', 0, minute(1), 'practice', null);
     doc = run(doc, changes.flagQuestion, 'f1/1', minute(2), 'Unclear.');
     doc = run(doc, changes.flagQuestion, 'f1/1', minute(3), 'B and D both work.');
@@ -161,7 +161,7 @@ describe('a bank the size of the real one', () => {
     const skills = ['flaw', 'assumption', 'weaken'];
     for (let i = 0; i < 280; i++) sets[`s${i}`] = [{ skills: [skills[i % 3], 'cause'], level: ((i % 3) + 1) as 1 | 2 | 3 }];
     for (let i = 0; i < 20; i++) sets[`p${i}`] = Array.from({ length: 6 }, () => ({ skills: ['main'] }));
-    const file = lsatDoc(sets);
+    const file = practiceDoc(sets);
     let seed = 0;
     for (const [id, set] of Object.entries(file.sets)) {
       set.stimulus = filler(id.startsWith('p') ? 2800 : 400, seed++);

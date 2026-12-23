@@ -4,23 +4,23 @@ import {
   diagnosticPlan, diagnosticState, nextQuestion, reviewQueue, seeded, attemptId,
   type Progress,
 } from './logic';
-import type { LsatAttempt, LsatDocument, LsatMode } from '../schemas/lsat';
-import { lsatDoc, attempts, minute, type QuestionSpec } from '../../../tests/support/lsat-bank';
+import type { PracticeAttempt, PracticeDocument, PracticeMode } from '../schemas/practice';
+import { practiceDoc, attempts, minute, type QuestionSpec } from '../../../tests/support/practice-bank';
 
-type Entry = [q: string, choice: number, mode?: LsatMode];
+type Entry = [q: string, choice: number, mode?: PracticeMode];
 const RIGHT = 1; // the fixture's right choice
 const WRONG = 0; // a wrong one, carrying the 'reversal' trap
 
 /** Progress over the invented bank after the given answers. */
-function progress(entries: Entry[] = [], opts: { sets?: Record<string, QuestionSpec[]>; flagged?: string[]; doc?: LsatDocument } = {}): Progress {
-  const doc = opts.doc ?? lsatDoc(opts.sets);
+function progress(entries: Entry[] = [], opts: { sets?: Record<string, QuestionSpec[]>; flagged?: string[]; doc?: PracticeDocument } = {}): Progress {
+  const doc = opts.doc ?? practiceDoc(opts.sets);
   const flagged = Object.fromEntries((opts.flagged ?? []).map(key => [key, { at: minute(0), note: '' }]));
   return readProgress(readBank(doc), attempts(entries), flagged);
 }
 
 describe('readBank', () => {
   it('lists skills by section, tasks before patterns, and questions by set', () => {
-    const bank = readBank(lsatDoc());
+    const bank = readBank(practiceDoc());
     expect(bank.skills.map(k => k.id)).toEqual(['flaw', 'assumption', 'weaken', 'cause', 'main']);
     expect(skillGroups(bank).map(g => [g.section, g.tasks.length, g.patterns.length])).toEqual([['Logic', 3, 1], ['Reading', 1, 0]]);
     expect(bank.keys).toEqual(['a1/1', 'a2/1', 'ex/1', 'f1/1', 'f2/1', 'f3/1', 'p1/1', 'p1/2', 'p1/3', 'w1/1', 'w2/1']);
@@ -32,7 +32,7 @@ describe('readBank', () => {
   });
 
   it('reads text in either form into plain strings', () => {
-    const doc = lsatDoc();
+    const doc = practiceDoc();
     doc.sets.f1.stimulus = { val: 'Wrapped.' };
     doc.sets.f1.questions['1'].choices[0].text = { val: 'Wrapped choice' };
     doc.skills.flaw.method = { val: 'Wrapped method' };
@@ -44,7 +44,7 @@ describe('readBank', () => {
   });
 
   it('leaves out what it cannot ask, and pads what a question lacks', () => {
-    const doc: any = lsatDoc();
+    const doc: any = practiceDoc();
     doc.sets.f1.questions['1'].choices[3].answer = true;
     doc.sets.f2.questions['1'].choices = [{ text: 'Only one', answer: true }];
     for (const c of doc.sets.f3.questions['1'].choices) { delete c.rationale; delete c.trap; }
@@ -74,8 +74,8 @@ describe('readBank', () => {
 
 describe('readProgress', () => {
   it('orders the log by time, reads its key and mode in either form, and marks a question answered before', () => {
-    const bank = readBank(lsatDoc());
-    const log: Record<string, LsatAttempt> = {
+    const bank = readBank(practiceDoc());
+    const log: Record<string, PracticeAttempt> = {
       z: { q: 'f1/1', choice: WRONG, at: minute(1), mode: 'practice' },
       a: { q: { val: 'f1/1' }, choice: RIGHT, at: minute(5), mode: { val: 'review' }, ms: 30500 },
       m: { q: 'f2/1', choice: RIGHT, at: minute(3), mode: 'practice' },
@@ -96,7 +96,7 @@ describe('readProgress', () => {
   });
 
   it('reads no log as no answers', () => {
-    expect(readProgress(readBank(lsatDoc()), undefined, null).log).toEqual([]);
+    expect(readProgress(readBank(practiceDoc()), undefined, null).log).toEqual([]);
   });
 });
 
@@ -156,7 +156,7 @@ describe('skillStats', () => {
   });
 
   it('re-scores the past when the bank changes its answer key', () => {
-    const doc = lsatDoc();
+    const doc = practiceDoc();
     delete doc.sets.f1.questions['1'].choices[RIGHT].answer;
     doc.sets.f1.questions['1'].choices[WRONG].answer = true;
     expect(skillStats(progress([['f1/1', WRONG]], { doc })).flaw.correct).toBe(1);

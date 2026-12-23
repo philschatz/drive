@@ -17,7 +17,7 @@ export { spansToMarkdown };
 export interface ParsedRun { text: string; marks: Record<string, unknown> | null; }
 
 /** Minimal inline parser: `**strong**`, `*em*` / `_em_`, `[text](href)`, `\x`.
- * Exported for read-only text that carries the same marks (lsat/LsatText). */
+ * Exported for read-only text that carries the same marks (practice/PracticeText). */
 export function parseInline(src: string, inherited: Record<string, unknown> = {}): ParsedRun[] {
   const runs: ParsedRun[] = [];
   let buf = '';

@@ -1,20 +1,20 @@
 import { validateDocument } from '.';
 import {
-  createLsatDoc, lsatText, questionAt, questionKey, LSAT_ID_RE, type LsatDocument,
-} from './lsat';
-import { lsatDoc } from '../../../tests/support/lsat-bank';
+  createPracticeDoc, practiceText, questionAt, questionKey, PRACTICE_ID_RE, type PracticeDocument,
+} from './practice';
+import { practiceDoc } from '../../../tests/support/practice-bank';
 
 /** The invented bank: sets f1…f3, a1, a2, w1, w2 (one question each), p1 (three), ex (a worked example). */
-const doc = (): LsatDocument => lsatDoc();
+const doc = (): PracticeDocument => practiceDoc();
 const AT = Date.UTC(2026, 11, 16, 9, 30);
 
 const errors = (d: unknown) => validateDocument(d).filter(e => e.kind !== 'warning');
 const warnings = (d: unknown) => validateDocument(d).filter(e => e.kind === 'warning');
 const paths = (d: unknown) => errors(d).map(e => e.path.join('.'));
 
-describe('Lsat schema', () => {
+describe('Practice schema', () => {
   it('accepts an empty document and a filled one', () => {
-    expect(validateDocument(createLsatDoc('Mine'))).toEqual([]);
+    expect(validateDocument(createPracticeDoc('Mine'))).toEqual([]);
     expect(validateDocument(doc())).toEqual([]);
   });
 
@@ -23,16 +23,16 @@ describe('Lsat schema', () => {
     const q = d.sets.f1.questions['1'];
     d.sets.f1.stimulus = { val: 'A town fitted lamps.' };
     q.stem = { val: 'What follows?' };
-    q.choices = q.choices.map(c => ({ ...c, text: { val: lsatText(c.text) }, rationale: { val: lsatText(c.rationale) } }));
+    q.choices = q.choices.map(c => ({ ...c, text: { val: practiceText(c.text) }, rationale: { val: practiceText(c.rationale) } }));
     d.skills.flaw.description = { val: 'Say where it goes wrong.' };
     d.traps.reversal.description = { val: 'Backwards.' };
     d.attempts.a1 = { q: { val: 'f1/1' }, choice: 1, at: AT, mode: { val: 'review' } };
     d.attempts.a2 = { q: 'f1/1', choice: 1, at: AT, mode: 'review' };
     expect(validateDocument(d)).toEqual([]);
-    expect(lsatText(q.stem)).toBe('What follows?');
-    expect(lsatText('plain')).toBe('plain');
-    expect(lsatText(undefined)).toBe('');
-    expect(lsatText({ val: 7 })).toBe('');
+    expect(practiceText(q.stem)).toBe('What follows?');
+    expect(practiceText('plain')).toBe('plain');
+    expect(practiceText(undefined)).toBe('');
+    expect(practiceText({ val: 7 })).toBe('');
   });
 
   it('rejects a mistyped field and a missing one', () => {
@@ -47,9 +47,9 @@ describe('Lsat schema', () => {
   });
 
   it('keeps ids free of the slash that joins a set to a question', () => {
-    expect(LSAT_ID_RE.test('lr-flaw.2_b')).toBe(true);
-    expect(LSAT_ID_RE.test('a/b')).toBe(false);
-    expect(LSAT_ID_RE.test('')).toBe(false);
+    expect(PRACTICE_ID_RE.test('lr-flaw.2_b')).toBe(true);
+    expect(PRACTICE_ID_RE.test('a/b')).toBe(false);
+    expect(PRACTICE_ID_RE.test('')).toBe(false);
     const d: any = doc();
     d.sets['a/b'] = d.sets.f1;
     expect(errors(d)).not.toEqual([]);
@@ -65,7 +65,7 @@ describe('Lsat schema', () => {
   });
 });
 
-describe('Lsat dependencies', () => {
+describe('Practice dependencies', () => {
   it('wants exactly one choice to be the answer, and at least two choices', () => {
     const d = doc();
     delete d.sets.f1.questions['1'].choices[1].answer;
