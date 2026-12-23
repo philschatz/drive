@@ -48,6 +48,8 @@ function makeRelay() {
     },
     /** Hand a frame to a device as if the relay had sent it. */
     deliver(to: Device, frame: any) { to.engine.handleRendezvousFrame(frame); },
+    /** A device's socket closed: like the real relay, forget it on every topic. */
+    dropSocket(device: Device) { for (const members of topics.values()) members.delete(device); },
     on(rendezvousId: string) { return [...(topics.get(rendezvousId) ?? [])]; },
   };
 }
@@ -58,6 +60,8 @@ interface Device {
   engine: any;
   events: any[];
   linkDevice: jest.Mock;
+  /** Mints a prekey on every call in the real keyhive, so the tests count them. */
+  getContactCard: jest.Mock;
   putDeviceName: jest.Mock;
   adoptDriveSettingsDoc: jest.Mock;
   status(rendezvousId: string): string[];
@@ -90,11 +94,12 @@ function makeDevice(relay: ReturnType<typeof makeRelay>, name: string, groupId: 
     groupId = groupId ?? peerGroupId ?? null;
     return { userGroupId: groupId, linked: true };
   });
+  const getContactCard = jest.fn(async () => `card:${agentId}`);
   engine.khOps = {
     ensureUserGroup: async () => groupId,
     getUserGroupId: async () => groupId,
     previewContactCard: async () => `card:${agentId}`,
-    getContactCard: async () => `card:${agentId}`,
+    getContactCard,
     getIdentity: async () => ({ agentId }),
     receiveContactCard: async (card: string) => {
       const who = card.replace(/^card:/, '');
@@ -109,9 +114,11 @@ function makeDevice(relay: ReturnType<typeof makeRelay>, name: string, groupId: 
   engine.putDeviceName = putDeviceName;
   engine.adoptDriveSettingsDoc = adoptDriveSettingsDoc;
   engine.reconcileHomeDocsAfterLink = async () => {};
+  engine.addKnownFriendGroup = async () => false;
+  engine.putFriendName = async () => {};
   const rdvEvents = (rid: string) => events.filter((e) => e.type === 'kh-rdv-event' && e.rendezvousId === rid);
   const device: Device = {
-    name, agentId, engine, events, linkDevice, putDeviceName, adoptDriveSettingsDoc,
+    name, agentId, engine, events, linkDevice, getContactCard, putDeviceName, adoptDriveSettingsDoc,
     status: (rid) => rdvEvents(rid).map((e) => e.status),
     last: (rid, status) => rdvEvents(rid).filter((e) => e.status === status).at(-1),
     remembered: () => kv.get(KEYS.linkedDevices) ?? {},
@@ -267,6 +274,22 @@ describe('linking a device', () => {
     expect(laptop.engine.rdvSessions.has(rendezvousId)).toBe(true);
     await laptop.engine.handleMessage({ type: 'kh-rdv-cancel', rendezvousId });
   });
+
+  it('the device showing the link is still found after its relay socket reopens', async () => {
+    const relay = makeRelay();
+    const laptop = makeDevice(relay, 'laptop', 'group-phil');
+    const { rendezvousId, key } = await request(laptop, { type: 'kh-rdv-link-create', deviceName: 'Laptop' });
+    // The socket closed and a new one opened: the relay no longer has the laptop on the topic.
+    relay.dropSocket(laptop);
+    laptop.engine.resubscribeRendezvous();
+
+    const phone = makeDevice(relay, 'phone', null);
+    const joining: Promise<unknown> = phone.engine.rendezvousLinkJoin(rendezvousId, key, 'Phone');
+    joining.catch(() => {});
+    await waitFor(() => laptop.status(rendezvousId).includes('confirm'), 'the laptop to ask');
+    expect(laptop.last(rendezvousId, 'confirm').deviceName).toBe('Phone');
+    await laptop.engine.handleMessage({ type: 'kh-rdv-cancel', rendezvousId });
+  });
 });
 
 describe('a friend link', () => {
@@ -278,5 +301,59 @@ describe('a friend link', () => {
     await waitFor(() => alice.status(rendezvousId).includes('expired'), 'the link to expire');
     expect(alice.engine.rdvSessions.has(rendezvousId)).toBe(false);
     expect(relay.on(rendezvousId)).toEqual([]);
+  });
+
+  /** Bob opens Alice's link. Not awaited: the receive only returns once the exchange is over. */
+  function open(bob: Device, rendezvousId: string, key: string): void {
+    void bob.engine.handleMessage({ type: 'kh-rdv-receive', id: nextRequest++, rendezvousId, key, displayName: 'Bob' });
+  }
+
+  it('still works after the relay socket of the device showing it reopens', async () => {
+    // A phone that showed the link and went off to a chat app to send it: in
+    // the background it stops answering the relay's pings, the relay closes its
+    // socket — and forgets it on the topic — and it reconnects on coming back.
+    const relay = makeRelay();
+    const alice = makeDevice(relay, 'alice', 'group-alice');
+    const { rendezvousId, key } = await request(alice, { type: 'kh-rdv-create-share', displayName: 'Alice' });
+    relay.dropSocket(alice);
+    alice.engine.resubscribeRendezvous();
+
+    const bob = makeDevice(relay, 'bob', 'group-bob');
+    open(bob, rendezvousId, key);
+    await waitFor(() => bob.status(rendezvousId).includes('received'), 'Bob to add Alice');
+    await waitFor(() => alice.status(rendezvousId).includes('received'), 'Alice to add Bob');
+    expect(alice.last(rendezvousId, 'received').friendGroupId).toBe('group-bob');
+    expect(alice.getContactCard).toHaveBeenCalledTimes(1);
+    expect(relay.on(rendezvousId)).toEqual([]);
+  });
+
+  it('a friend waiting on the link is found again when both sockets reopen', async () => {
+    const relay = makeRelay();
+    const alice = makeDevice(relay, 'alice', 'group-alice');
+    const { rendezvousId, key } = await request(alice, { type: 'kh-rdv-create-share', displayName: 'Alice' });
+    relay.dropSocket(alice); // Alice is away …
+    const bob = makeDevice(relay, 'bob', 'group-bob');
+    open(bob, rendezvousId, key);
+    await waitFor(() => bob.status(rendezvousId).includes('waiting'), 'Bob to wait');
+    relay.dropSocket(bob); // … and Bob's socket drops while he waits.
+    alice.engine.resubscribeRendezvous();
+    bob.engine.resubscribeRendezvous();
+    await waitFor(() => bob.status(rendezvousId).includes('received'), 'Bob to add Alice');
+    await waitFor(() => alice.status(rendezvousId).includes('received'), 'Alice to add Bob');
+  });
+
+  it('meeting the friend again re-sends the same card, and mints no second one', async () => {
+    // After a re-subscribe the relay announces a friend who is still on the
+    // topic a second time. Every card minted spends a prekey meant for one contact.
+    const relay = makeRelay();
+    const alice = makeDevice(relay, 'alice', 'group-alice');
+    const { rendezvousId } = await request(alice, { type: 'kh-rdv-create-share', displayName: 'Alice' });
+    const cardsSent = () => relay.sent.filter((s) => s.from === alice && s.frame.type === RDV_MSG).length;
+    relay.deliver(alice, { type: RDV_PEER, rendezvousId });
+    await waitFor(() => cardsSent() === 1, 'the first card');
+    relay.deliver(alice, { type: RDV_PEER, rendezvousId });
+    await waitFor(() => cardsSent() === 2, 'the card again');
+    expect(alice.getContactCard).toHaveBeenCalledTimes(1);
+    await alice.engine.handleMessage({ type: 'kh-rdv-cancel', rendezvousId });
   });
 });

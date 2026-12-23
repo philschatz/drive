@@ -37,6 +37,10 @@ type StepState = 'pending' | 'active' | 'done';
  * row — renders complete rather than leaving it spinning.
  */
 function currentStep(phase: RendezvousStatus | null, connected: boolean): number {
+  // Off the relay, nobody can reach this device on the link: the relay forgets
+  // a socket on every link when it closes. The engine listens again once a new
+  // socket opens, so until then this is back to the first step, not waiting.
+  if (!connected && (phase === null || phase === 'waiting')) return 0;
   switch (phase) {
     case 'waiting': return 1;
     case 'peer-joined': return 2;
@@ -46,7 +50,7 @@ function currentStep(phase: RendezvousStatus | null, connected: boolean): number
     case 'sent':
     case 'received':
     case 'linked': return 5;
-    default: return connected ? 1 : 0; // no event yet
+    default: return 1; // no event yet, but on the relay
   }
 }
 
@@ -106,7 +110,7 @@ export function RendezvousProgress({
 
   const cur = currentStep(phase, connected);
   const steps: { label: string }[] = [
-    { label: connected ? 'Connected to relay' : 'Connecting to relay…' },
+    { label: connected ? 'Connected to relay' : phase === 'waiting' ? 'Reconnecting to relay…' : 'Connecting to relay…' },
     { label: waitingLabel },
     { label: 'Other device connected' },
     { label: transferDetail ? `${transferLabel} · ${transferDetail}` : transferLabel },

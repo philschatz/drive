@@ -23,7 +23,7 @@
 import { useState, useEffect, useRef } from 'preact/hooks';
 import { rendezvousCancel, rendezvousConfirmDeviceLink, onRendezvousEvent } from '../common/keyhive-api';
 import { Button } from '@/components/ui/button';
-import type { RendezvousStatus } from '../worker-api';
+import type { RendezvousEvent, RendezvousStatus } from '../worker-api';
 import { formatBytes } from '../../../shared/format-bytes';
 import { QRCodeDisplay } from '@/components/ui/qr-code';
 import { showToast } from '@/components/ui/toast';
@@ -76,8 +76,10 @@ function SharedLink({
   useEffect(() => {
     let rid = '';
     let cancelled = false;
-    const offEvent = onRendezvousEvent((e) => {
-      if (e.rendezvousId !== rid) return;
+    // The worker subscribes to the link, and says `waiting`, before its reply
+    // names the link — so what arrives before the id is kept until it is known.
+    let early: RendezvousEvent[] | null = [];
+    const apply = (e: RendezvousEvent) => {
       if (e.status === 'error') { setAsking(null); setError(e.message ?? 'Something went wrong.'); }
       else if (e.status === 'expired') { setAsking(null); setExpired(true); }
       else {
@@ -88,16 +90,26 @@ function SharedLink({
           onReceivedContactRef.current?.({ groupId: e.friendGroupId, hasName: !!e.friendHasName });
         }
       }
+    };
+    const offEvent = onRendezvousEvent((e) => {
+      if (early) early.push(e);
+      else if (e.rendezvousId === rid) apply(e);
     });
     create()
       .then(({ rendezvousId, key, payloadBytes }) => {
+        const held = early ?? [];
+        early = null;
         if (cancelled) { rendezvousCancel(rendezvousId); return; }
         rid = rendezvousId;
         setRendezvousId(rendezvousId);
         setUrl(buildUrl(rendezvousId, key));
         setPayloadBytes(payloadBytes);
+        for (const e of held) if (e.rendezvousId === rid) apply(e);
       })
-      .catch((err: any) => setError(err?.message ?? 'Could not create a share link.'));
+      .catch((err: any) => {
+        early = null;
+        setError(err?.message ?? 'Could not create a share link.');
+      });
     return () => {
       cancelled = true;
       offEvent();

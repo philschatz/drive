@@ -129,6 +129,7 @@ export function AddFriendSheet({ open, onOpenChange, onAdded }: AddFriendSheetPr
           {!nameFor && (
             <p className="md-body-medium text-on-surface-variant mt-3 mb-3 max-w-md">
               Show this QR code to a friend so they can add you and share documents with you.
+              If you send them the link instead, come back to this screen until they've opened it.
             </p>
           )}
 

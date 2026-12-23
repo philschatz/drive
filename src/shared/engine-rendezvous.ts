@@ -87,6 +87,7 @@ const RDV_FRAME_OVERHEAD_BYTES = 28;
 export interface EngineRendezvousSurface {
   lastRelayWatch: string | null;
   handleRendezvousFrame(msg: any): void;
+  resubscribeRendezvous(): void;
   scheduleRelayWatchRefresh(): void;
   refreshRelayWatch(): Promise<void>;
   rendezvousLinkJoin(
@@ -213,6 +214,18 @@ export function EngineRendezvous<C extends EngineRendezvousCtor>(Base: C):
       this.rdvSessions.set(rendezvousId, session);
       this.rdvSend({ type: RDV_SUB, rendezvousId });
       this.rdvEvent(rendezvousId, 'waiting');
+    }
+    /**
+     * Put every live rendezvous back on a new relay socket. The relay keeps a
+     * topic's listeners per socket and forgets a socket on every topic when it
+     * closes, so after a reconnect this device is no longer on any of them: a
+     * link it is showing reaches nobody, and a device waiting on one is never
+     * met. The device that showed a link waits for minutes, and on a phone it
+     * is usually in the background meanwhile — sending the link in a chat app —
+     * where it stops answering the relay's pings and is disconnected.
+     */
+    resubscribeRendezvous(): void {
+      for (const rendezvousId of this.rdvSessions.keys()) this.rdvSend({ type: RDV_SUB, rendezvousId });
     }
     /** End a rendezvous: nothing more is accepted for it, and the relay is told this device has left. */
     private closeRdv(rendezvousId: string): void {
@@ -396,6 +409,8 @@ export function EngineRendezvous<C extends EngineRendezvousCtor>(Base: C):
           // Check before minting a rendezvous, so we never show a QR that cannot work.
           this.assertRdvPayloadFits(payloadBytes + RDV_FRAME_OVERHEAD_BYTES);
           const { rendezvousId, key } = generateRendezvous();
+          // Minted once per link, on the first peer — see onPeer.
+          let myCard: Promise<string> | null = null;
           // Bidirectional: after sending our bundle we STAY subscribed to ingest the
           // receiver's reply (their card + display name) so both peers end up knowing
           // each other from a single scan. The receiver's own UI names us; we have no
@@ -409,10 +424,12 @@ export function EngineRendezvous<C extends EngineRendezvousCtor>(Base: C):
               // a prekey out of our advertised pool, and that key is meant for one
               // contact. Staging a QR nobody scans must not consume one — otherwise
               // just opening the invite screen grows our prekey history forever.
+              // And only once: after a reconnect (resubscribeRendezvous) the relay
+              // announces a friend still on the topic again, and gets the same card.
               (async () => {
-                const myCard = await this.khOps!.getContactCard();
+                myCard ??= this.khOps!.getContactCard();
                 await this.rdvSendPayload(rendezvousId, key, 'host', JSON.stringify({
-                  card: myCard, displayName: msg.displayName, userGroupId: myUserGroupId ?? undefined,
+                  card: await myCard, displayName: msg.displayName, userGroupId: myUserGroupId ?? undefined,
                 }));
               })().catch((err) => { this.closeRdv(rendezvousId); this.rdvEvent(rendezvousId, 'error', errMsg(err)); });
             },
@@ -516,14 +533,16 @@ export function EngineRendezvous<C extends EngineRendezvousCtor>(Base: C):
           // arriving after it — from anyone else holding the link — is ignored,
           // so the device confirmed is the device whose code was shown.
           let asked = false;
+          let myCard: Promise<string> | null = null;
           const session: RdvSession = {
             key,
             role: 'host',
             onPeer: () => {
               this.rdvEvent(rendezvousId, 'peer-joined');
-              // Mint only for a real exchange — see kh-rdv-create-share's onPeer.
+              // Mint only for a real exchange, and only once — see kh-rdv-create-share's onPeer.
               (async () => {
-                await this.rdvSendPayload(rendezvousId, key, 'host', envelope(await this.khOps!.getContactCard()));
+                myCard ??= this.khOps!.getContactCard();
+                await this.rdvSendPayload(rendezvousId, key, 'host', envelope(await myCard));
               })().catch(err => { this.closeRdv(rendezvousId); this.rdvEvent(rendezvousId, 'error', errMsg(err)); });
             },
             onData: (pt) => {

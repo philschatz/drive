@@ -101,6 +101,21 @@ it('a device that asked and then failed is not left on screen as a question', as
   expect(screen.queryByTestId('link-confirm')).toBeNull();
 });
 
+it('hears what the worker said about the link before handing it over', async () => {
+  // The worker subscribes, and reports `waiting`, before it replies with the id.
+  create.mockImplementationOnce(async () => {
+    const rendezvousId = `rid-${++staged}`;
+    for (const fn of [...mockListeners]) {
+      fn({ rendezvousId: 'someone-elses', status: 'peer-joined' });
+      fn({ rendezvousId, status: 'waiting' });
+    }
+    return { rendezvousId, key: 'key' };
+  });
+  show();
+  await screen.findByTestId('rendezvous-url');
+  await waitFor(() => expect(screen.getByTestId('rendezvous-progress').textContent).toBe('waiting'));
+});
+
 it('says when the link has expired, and offers a new one', async () => {
   show();
   await screen.findByTestId('rendezvous-url');

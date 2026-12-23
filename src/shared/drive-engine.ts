@@ -1239,6 +1239,9 @@ export class EngineCore {
         kh.channel.resetAll();
         this.rendezvousSurface.lastRelayWatch = null;
         void this.rendezvousSurface.refreshRelayWatch();
+        // Rendezvous topics are per-socket at the relay too: a link this device
+        // is showing, or waiting on, must be listened to again on the new one.
+        this.rendezvousSurface.resubscribeRendezvous();
       });
 
       // The last-seen record is told first, so its push precedes the peer
