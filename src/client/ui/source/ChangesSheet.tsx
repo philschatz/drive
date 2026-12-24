@@ -17,7 +17,7 @@
  * editor and has no second pane. Bending it for the one caller that needs
  * operations would cost more than the version list it duplicates.
  */
-import { useCallback, useState } from 'preact/hooks';
+import { useCallback, useEffect, useState } from 'preact/hooks';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { Button } from '@/components/ui/button';
 import { useConfirm } from '../common/ConfirmSheet';
@@ -116,13 +116,30 @@ const ACTION_STYLE: Record<string, { icon: string; role: string }> = {
 
 // ---------------------------------------------------------------------------
 
+/**
+ * What is known about one version's operations. Three states, because an empty
+ * list alone cannot say which it is: not answered yet, failed, or a version
+ * that really has none (an Automerge empty change — the first version of a
+ * document created empty and filled in afterwards, as an import is).
+ */
+export type VersionOps =
+  | { status: 'loading' }
+  | { status: 'ready'; patches: any[] }
+  | { status: 'error'; message: string };
+
+/**
+ * Rows drawn at a time. The first version of a large spreadsheet is hundreds of
+ * thousands of operations; a list row each would freeze the page.
+ */
+const OPS_PAGE = 500;
+
 export function ChangesSheet({
-  open, history, patches, canRestore, onClose, onNavigate,
+  open, history, ops, canRestore, onClose, onNavigate,
 }: {
   open: boolean;
   history: DocumentHistory;
-  /** Patches for `history.version` — the caller loads them as the version changes. */
-  patches: any[];
+  /** The operations of `history.version` — the caller loads them as the version changes. */
+  ops: VersionOps;
   /**
    * Write access to the document — deliberately NOT `history.editable`, which
    * means "the version on screen is writable" and is therefore false exactly when
@@ -140,6 +157,10 @@ export function ChangesSheet({
   const { confirm, confirmSheet } = useConfirm();
   // Scrolling the version list scrubs too (rule: common/version-scrub.ts).
   const { listProps } = useVersionScrub(version, onSliderChange);
+
+  const patches = ops.status === 'ready' ? ops.patches : [];
+  const [shown, setShown] = useState(OPS_PAGE);
+  useEffect(() => { setShown(OPS_PAGE); }, [version]);
 
   const latestVersion = entries.length - 1;
   const time = entries[version]?.time;
@@ -193,7 +214,7 @@ export function ChangesSheet({
             <div className="min-h-0 flex-1 overflow-y-auto mt-2" data-testid="changes-ops">
               <div className="flex items-center gap-2 px-2">
                 <span className="md-body-medium text-on-surface-variant flex-1">
-                  {patches.length} {patches.length === 1 ? 'operation' : 'operations'}
+                  {ops.status === 'ready' && `${patches.length} ${patches.length === 1 ? 'operation' : 'operations'}`}
                 </span>
                 {canRestore && version !== latestVersion && (
                   <Button
@@ -206,7 +227,7 @@ export function ChangesSheet({
               </div>
 
               <md-list style={{ background: 'transparent' }}>
-                {patches.map((p, i) => {
+                {patches.slice(0, shown).map((p, i) => {
                   const style = ACTION_STYLE[p.action] ?? { icon: 'change_history', role: 'on-surface-variant' };
                   const detailText = formatPatchDetail(p);
                   return (
@@ -235,9 +256,26 @@ export function ChangesSheet({
                   );
                 })}
               </md-list>
-              {patches.length === 0 && (
-                <p className="text-sm text-muted-foreground py-4 px-2">
-                  No operations recorded for this version.
+              {patches.length > shown && (
+                <div className="px-2 pb-2">
+                  <Button size="sm" variant="outline" data-testid="ops-more" onClick={() => setShown(shown + OPS_PAGE)}>
+                    Show more ({patches.length - shown} not shown)
+                  </Button>
+                </div>
+              )}
+              {ops.status === 'loading' && (
+                <p className="text-sm text-muted-foreground py-4 px-2" data-testid="ops-loading">
+                  Loading operations…
+                </p>
+              )}
+              {ops.status === 'error' && (
+                <p className="text-sm text-destructive py-4 px-2" role="alert">
+                  Could not load this version's operations: {ops.message}
+                </p>
+              )}
+              {ops.status === 'ready' && patches.length === 0 && (
+                <p className="text-sm text-muted-foreground py-4 px-2" data-testid="ops-empty">
+                  This version is an empty change: it was recorded, but changed nothing in the document.
                 </p>
               )}
             </div>

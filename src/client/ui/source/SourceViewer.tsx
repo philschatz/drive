@@ -39,7 +39,7 @@ import { Progress } from '@/components/ui/progress';
 import { Fab } from '@/components/ui/fab';
 import { LevelList, type PeerFocus, type RowTarget } from './LevelList';
 import { FieldScreen } from './FieldScreen';
-import { ChangesSheet } from './ChangesSheet';
+import { ChangesSheet, type VersionOps } from './ChangesSheet';
 import { ValidationList } from './ValidationList';
 import { AddPropertySheet, ValueSheet } from './ValueSheets';
 import {
@@ -106,7 +106,9 @@ export function SourceViewer({ docId, rest, readOnly }: { docId?: string; rest?:
   // The changes sheet starts closed (it would cover the document you came here to
   // read); open it from the title bar's History button.
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [versionPatches, setVersionPatches] = useState<any[]>([]);
+  // The operations of ONE version, tagged with it: a version's answer can land
+  // after the view has moved on, and must never be shown as another's.
+  const [loadedOps, setLoadedOps] = useState<{ version: number; ops: VersionOps } | null>(null);
   const [docName, setDocName] = useState('Document');
   // Presence starts only once the doc handle is loaded — the engine's
   // subscribe-presence silently gives up if keyhive isn't ready yet.
@@ -202,17 +204,29 @@ export function SourceViewer({ docId, rest, readOnly }: { docId?: string; rest?:
     };
   }, [docId]);
 
-  // Operations for the selected version.
+  // Operations for the selected version, while the sheet that lists them is
+  // open. Asked for 120 ms after the version settles (as useDocumentHistory
+  // does): passing the pointer down the version list selects every row on the
+  // way, and each diff waits its turn on the one worker that also renders the
+  // preview — on a large document that queue ran to the request timeout.
+  const hasHistory = changeCount > 0;
   useEffect(() => {
-    if (!docId || changeCount === 0) return;
+    if (!docId || !hasHistory || !historyOpen) return;
     let cancelled = false;
-    debugGetVersionPatches(docId, version).then(patches => {
-      if (!cancelled) setVersionPatches(patches);
-    }).catch(() => {
-      if (!cancelled) setVersionPatches([]);
-    });
-    return () => { cancelled = true; };
-  }, [docId, version, changeCount]);
+    const timer = setTimeout(() => {
+      debugGetVersionPatches(docId, version).then(patches => {
+        if (!cancelled) setLoadedOps({ version, ops: { status: 'ready', patches } });
+      }).catch(e => {
+        if (cancelled) return;
+        const message = e instanceof Error ? e.message : String(e);
+        // Shown in the sheet too: a failure used to read as "no operations".
+        log.error(`operations of version ${version} failed:`, message);
+        setLoadedOps({ version, ops: { status: 'error', message } });
+      });
+    }, 120);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [docId, version, hasHistory, historyOpen]);
+  const versionOps: VersionOps = loadedOps?.version === version ? loadedOps.ops : { status: 'loading' };
 
   const isLatest = atLatest.current;
   const { canEdit: accessCanEdit } = useAccess(docId);
@@ -533,7 +547,7 @@ export function SourceViewer({ docId, rest, readOnly }: { docId?: string; rest?:
       <ChangesSheet
         open={history.active}
         history={history}
-        patches={versionPatches}
+        ops={versionOps}
         // Write access, not `history.editable` — see ChangesSheet's `canRestore`.
         canRestore={accessCanEdit && !readOnly}
         onClose={history.toggleHistory}

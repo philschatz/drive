@@ -14,6 +14,7 @@ jest.mock('../worker-api');
 import * as api from '../worker-api';
 import { SourceViewer } from './SourceViewer';
 import { formatPatchDetail, formatPatchPath } from './ChangesSheet';
+import { captureConsole } from '../../../../tests/support/console';
 
 const mock = api as any;
 
@@ -55,6 +56,8 @@ async function open() {
   await waitFor(() => expect(screen.getByTestId('changes-versions')).toBeTruthy());
 }
 
+afterEach(() => jest.restoreAllMocks());
+
 beforeEach(() => {
   mock.__reset();
   window.location.hash = `#/source/${DOC}`;
@@ -78,7 +81,7 @@ describe('source inspector changes sheet', () => {
 
     // Pinned in the worker, so the document behind the sheet IS that version.
     expect(mock.__getPinnedVersion()).toBe(1);
-    expect(screen.getByTestId('changes-ops').textContent).toContain('3 operations');
+    await waitFor(() => expect(screen.getByTestId('changes-ops').textContent).toContain('3 operations'));
     expect(opRows().map(r => r.getAttribute('data-action'))).toEqual(['put', 'splice', 'mark']);
   });
 
@@ -116,10 +119,83 @@ describe('source inspector changes sheet', () => {
     expect(document.querySelector('[data-testid="changes-ops"]')).toBeNull();
   });
 
-  it('says so rather than showing an empty table when a version has no operations', async () => {
+  it('an empty change is called that, not a missing record', async () => {
     await open();
-    fireEvent.click(versionRows()[2]); // version 0, unseeded
-    await waitFor(() => expect(screen.getByText(/No operations recorded/)).toBeTruthy());
+    fireEvent.click(versionRows()[2]); // version 0, seeded with no patches
+    await waitFor(() => expect(screen.getByTestId('ops-empty').textContent).toContain('empty change'));
+    expect(screen.getByTestId('changes-ops').textContent).toContain('0 operations');
+  });
+
+  it('says it is loading until the answer is in, and never shows another version\'s operations', async () => {
+    await open();
+    fireEvent.click(versionRows()[1]);
+    await waitFor(() => expect(opRows().length).toBe(3));
+    fireEvent.click(screen.getByTestId('ops-back'));
+
+    let answer!: (patches: any[]) => void;
+    jest.spyOn(mock, 'debugGetVersionPatches').mockReturnValue(new Promise<any[]>(r => { answer = r; }));
+    fireEvent.click(versionRows()[0]); // version 2
+    await waitFor(() => expect(screen.getByTestId('ops-loading')).toBeTruthy());
+    expect(opRows().length).toBe(0);
+    expect(screen.getByTestId('changes-ops').textContent).not.toMatch(/\d+ operations?/);
+    expect(document.querySelector('[data-testid="ops-empty"]')).toBeNull();
+
+    await waitFor(() => expect(answer).toBeDefined());
+    answer([{ action: 'del', path: ['events', 'ev-1', 'duration'] }]);
+    await waitFor(() => expect(opRows().length).toBe(1));
+    expect(document.querySelector('[data-testid="ops-loading"]')).toBeNull();
+  });
+
+  it('a failed request shows its error, not an empty version', async () => {
+    const restore = captureConsole(['error']);
+    try {
+      jest.spyOn(mock, 'debugGetVersionPatches').mockRejectedValue(new Error('version 1 out of range (0..0)'));
+      await open();
+      fireEvent.click(versionRows()[1]);
+      const alert = await waitFor(() => screen.getByRole('alert'));
+      expect(alert.textContent).toContain('version 1 out of range');
+      expect(document.querySelector('[data-testid="ops-empty"]')).toBeNull();
+      expect(restore.messages().join(' ')).toContain('version 1 out of range');
+    } finally {
+      restore.restore();
+    }
+  });
+
+  it('passing over versions asks for the one settled on, once', async () => {
+    const spy = jest.spyOn(mock, 'debugGetVersionPatches');
+    await open();
+    await waitFor(() => expect(spy).toHaveBeenCalled()); // the latest, shown when the sheet opened
+    spy.mockClear();
+
+    const slider = screen.getByLabelText('Version') as HTMLInputElement;
+    fireEvent.input(slider, { target: { value: '0' } });
+    fireEvent.input(slider, { target: { value: '1' } });
+    await waitFor(() => expect(spy).toHaveBeenCalled());
+    await new Promise(r => setTimeout(r, 200));
+    expect(spy.mock.calls).toEqual([[DOC, 1]]);
+  });
+
+  it('asks for nothing while the sheet is closed', async () => {
+    const spy = jest.spyOn(mock, 'debugGetVersionPatches');
+    mock.__setDoc(DOC, JSON.parse(JSON.stringify(DATA)));
+    mock.__setHistory(DOC, HISTORY);
+    render(<SourceViewer docId={DOC} />);
+    await waitFor(() => expect(document.querySelector('[data-testid="source-level"]')).toBeTruthy());
+    await new Promise(r => setTimeout(r, 200));
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('a very long version lists its first 500 operations and says how many there are', async () => {
+    await open();
+    mock.__setPatches(DOC, 1, Array.from({ length: 1200 }, (_, i) => ({ action: 'put', path: ['cells', 'c' + i], value: i })));
+    fireEvent.click(versionRows()[1]);
+    await waitFor(() => expect(opRows().length).toBe(500));
+    expect(screen.getByTestId('changes-ops').textContent).toContain('1200 operations');
+    fireEvent.click(screen.getByTestId('ops-more'));
+    await waitFor(() => expect(opRows().length).toBe(1000));
+    fireEvent.click(screen.getByTestId('ops-more'));
+    await waitFor(() => expect(opRows().length).toBe(1200));
+    expect(document.querySelector('[data-testid="ops-more"]')).toBeNull();
   });
 
   it('asks before restoring, and never uses a native dialog', async () => {
