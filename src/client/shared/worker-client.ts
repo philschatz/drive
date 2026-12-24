@@ -44,14 +44,17 @@ interface PendingEntry {
 }
 
 /**
- * Operations that legitimately run for a long time — they have their own
- * engine-side timeout (e.g. the 120 s rendezvous wait) and would be wrongly
+ * Operations that legitimately run for a long time (some have their own
+ * engine-side timeout, e.g. the 120 s rendezvous wait) and would be wrongly
  * aborted by the generic request timeout backstop. Excluded from it.
  */
 const NO_TIMEOUT_TYPES = new Set<string>([
   'kh-rdv-receive', 'kh-rdv-link-join',
   // Reads every document on the device straight from storage.
   'export-legacy-backup',
+  // Rewrites the whole document as one change; a big spreadsheet takes a while,
+  // and giving up here would report a failure the worker then goes on to finish.
+  'restore-doc-to-version', 'restore-doc-to-heads',
 ]);
 
 /** What the engine reported when it found old-format keyhive state. */

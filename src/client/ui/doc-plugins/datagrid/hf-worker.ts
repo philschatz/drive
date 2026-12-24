@@ -57,7 +57,6 @@ interface ValidationListMsg {
 type MainToHf =
   | { type: 'init'; port: MessagePort }
   | { type: 'watch'; docId: string; activeSheet: string }
-  | { type: 'switch-sheet'; sheetId: string }
   | { type: 'unwatch' }
   | { type: 'set-cell'; sheetId: string; rowId: string; colId: string; value: string }
   | { type: 'eval-cond-formats'; rules: CondFormatRuleMsg[] }
@@ -768,12 +767,6 @@ self.onmessage = (e: MessageEvent<MainToHf>) => {
     unsubscribeAll();
     docId = msg.docId;
     activeSheetId = msg.activeSheet;
-    formulaSubId = subscribe(buildFormulaQuery(activeSheetId));
-  }
-
-  if (msg.type === 'switch-sheet') {
-    unsubscribeAll();
-    activeSheetId = msg.sheetId;
     formulaSubId = subscribe(buildFormulaQuery(activeSheetId));
   }
 

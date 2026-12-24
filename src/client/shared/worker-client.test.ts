@@ -92,6 +92,25 @@ describe('WorkerClient: reset-required (old-format keyhive state)', () => {
 });
 
 describe('WorkerClient lifecycle', () => {
+  it.each(['restore-doc-to-version', 'restore-doc-to-heads'])('%s may outlast the request timeout; other requests may not', async (type) => {
+    jest.useFakeTimers();
+    try {
+      const worker = new FakeWorker();
+      const client = new WorkerClient(worker, { requestTimeoutMs: 50 });
+      ready(client, worker);
+      const restore = client.request(type, { docId: 'd' });
+      const other = client.request('get-doc-list');
+      const timedOut = expect(other).rejects.toThrow(/did not respond/);
+      await Promise.resolve(); await Promise.resolve();
+      jest.advanceTimersByTime(10_000);
+      await timedOut;
+      client.route({ type: 'result', id: worker.sentOfType(type)[0].id, result: 'restored' } as WorkerToMain);
+      await expect(restore).resolves.toBe('restored');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('routes ready/kh-ready to resolve the gates and captures peerId', async () => {
     const worker = new FakeWorker();
     const client = new WorkerClient(worker);

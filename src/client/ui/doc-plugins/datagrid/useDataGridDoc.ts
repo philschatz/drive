@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from 'preact/hooks';
+import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import type { Dispatch, StateUpdater } from 'preact/hooks';
 import { subscribeQuery } from '../../worker-api';
 import { createHfBridge } from './hf-bridge';
@@ -32,11 +32,23 @@ export type DataGridDocRefs = {
   docMetaRef: { current: DataGridDocMeta | null };
 };
 
+/** What there is to show; the grid draws only when `ready`. */
+export type DataGridState =
+  | { kind: 'loading' }
+  /** The document has no sheets — version 1 of every import, before its sheets are added. */
+  | { kind: 'empty' }
+  | { kind: 'error'; message: string }
+  | { kind: 'ready' };
+
 /**
  * Load the document: set up the HyperFormula bridge, subscribe to the
- * lightweight metadata (doc name + sheet list), and pick/subscribe the active
- * sheet on first load. `subscribeSheet` swaps the active-sheet subscription and
- * is also used by the sheet-management handlers on navigation.
+ * lightweight metadata (doc name + sheet list), and show a sheet. `subscribeSheet`
+ * is the one way to change sheet, here and in the sheet-management handlers: it
+ * moves the active-sheet subscription, the HF worker and `currentSheetId` together.
+ *
+ * A sheet is picked whenever the metadata has one and none is showing, not just
+ * on the first result: that one can be a stale cached list, or a version of the
+ * document from before it had any sheets.
  */
 export function useDataGridDoc(opts: {
   docId?: string;
@@ -49,7 +61,7 @@ export function useDataGridDoc(opts: {
   setMcResults: Dispatch<StateUpdater<MCResults | null>>;
   setTick: Dispatch<StateUpdater<number>>;
   refs: DataGridDocRefs;
-}): { subscribeSheet: (id: string) => void } {
+}): { subscribeSheet: (id: string) => void; state: DataGridState } {
   const { docId, initialSheetId, history, onHeadsUpdate } = opts;
   const { setCurrentSheetId, setRawDoc, setGridName, setMcResults, setTick } = opts;
   const {
@@ -57,17 +69,25 @@ export function useDataGridDoc(opts: {
     condFormatResultsRef, validationListsRef, activeSheetRef, activeSheetUnsubRef, docMetaRef,
   } = opts.refs;
 
-  // Swap the active sheet subscription. Shared by the initial load and the
-  // sheet-management handlers (which additionally notify the HF bridge).
+  const [error, setError] = useState<string | null>(null);
+  /** The sheet being shown, and whether the metadata has listed it yet — one
+   *  just added has not been, which must not read as deleted. */
+  const shownRef = useRef<{ id: string; listed: boolean } | null>(null);
+
   const subscribeSheet = useCallback((id: string) => {
     if (!docId) return;
     activeSheetUnsubRef.current?.();
     activeSheetRef.current = null;
+    shownRef.current = { id, listed: !!docMetaRef.current?.sheets[id] };
+    setError(null);
+    setCurrentSheetId(id);
+    hfBridgeRef.current?.watch(docId, id);
     activeSheetUnsubRef.current = subscribeQuery(docId, sheetQuery(id), (sheetResult) => {
       activeSheetRef.current = sheetResult;
+      setError(null);
       setTick(t => t + 1);
-    });
-  }, [docId, activeSheetUnsubRef, activeSheetRef, setTick]);
+    }, setError);
+  }, [docId, activeSheetUnsubRef, activeSheetRef, docMetaRef, hfBridgeRef, setCurrentSheetId, setTick]);
 
   useEffect(() => {
     if (!docId) return;
@@ -99,30 +119,32 @@ export function useDataGridDoc(opts: {
     const unsubMeta = subscribeQuery(docId, META_QUERY, (result, heads) => {
       if (!mounted || !result) return;
 
-      if (!docMetaRef.current) {
-        // First load — determine which sheet to show and subscribe to it
-        const order = sortedEntries(result.sheets);
-        const firstSheetId = order.length > 0 ? order[0][0] : null;
-        const validInitial = initialSheetId && result.sheets[initialSheetId] ? initialSheetId : null;
-        const activeSheet = validInitial ?? firstSheetId;
-        setCurrentSheetId(activeSheet);
-        if (activeSheet) {
-          bridge.watch(docId, activeSheet);
-          subscribeSheet(activeSheet);
-        }
-      }
-
       setRawDoc(result);
       docMetaRef.current = result;
+      setError(null);
+
+      const shown = shownRef.current;
+      if (shown && result.sheets[shown.id]) {
+        shown.listed = true;
+      } else if (!shown || shown.listed) {
+        // Nothing showing, or what was is gone from this version. With no sheet
+        // to go to, stay subscribed: a later version may bring it back.
+        const next = initialSheetId && result.sheets[initialSheetId]
+          ? initialSheetId
+          : (sortedEntries(result.sheets) as [string, unknown][])[0]?.[0];
+        if (next) subscribeSheet(next);
+      }
+
       if (result.name) setGridName(result.name);
       document.title = (result.name || 'Spreadsheet') + ' - Spreadsheet';
       history.onNewHeads(heads);
       onHeadsUpdate(heads);
       setTick(t => t + 1);
-    });
+    }, (message) => { if (mounted) setError(message); });
 
     return () => {
       mounted = false;
+      shownRef.current = null;
       unsubMeta();
       activeSheetUnsubRef.current?.();
       activeSheetUnsubRef.current = null;
@@ -135,5 +157,11 @@ export function useDataGridDoc(opts: {
     };
   }, [docId]);
 
-  return { subscribeSheet };
+  const meta = docMetaRef.current;
+  const state: DataGridState = error !== null ? { kind: 'error', message: error }
+    : !meta ? { kind: 'loading' }
+    : Object.keys(meta.sheets).length === 0 ? { kind: 'empty' }
+    : !activeSheetRef.current ? { kind: 'loading' }
+    : { kind: 'ready' };
+  return { subscribeSheet, state };
 }

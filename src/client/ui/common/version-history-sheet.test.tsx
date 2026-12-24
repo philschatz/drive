@@ -132,6 +132,33 @@ describe('version history sheet', () => {
     expect(legend.getAttribute('aria-busy')).toBe('false');
   });
 
+  describe('Restore', () => {
+    const restoreButton = (version: number) =>
+      document.querySelector(`[data-version="${version}"] button:last-child`) as HTMLButtonElement;
+    beforeEach(() => { window.confirm = () => true; });
+    afterEach(() => jest.restoreAllMocks());
+
+    it('says it is working, and closes when done', async () => {
+      let done!: () => void;
+      jest.spyOn(mock, 'restoreDocToVersion').mockReturnValue(new Promise<void>(r => { done = r; }));
+      await open();
+      fireEvent.click(restoreButton(3));
+      await waitFor(() => expect(restoreButton(3).textContent).toBe('Restoring…'));
+      expect(rows().every(r => (r.querySelector('button:last-child') as HTMLButtonElement).disabled)).toBe(true);
+      done();
+      await waitFor(() => expect(screen.queryByTestId('history-versions')).toBeNull());
+    });
+
+    it('a failure is shown, and the sheet stays open to try again', async () => {
+      jest.spyOn(mock, 'restoreDocToVersion').mockRejectedValue(new Error('Version 3 not found'));
+      await open();
+      fireEvent.click(restoreButton(3));
+      await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Version 3 not found'));
+      expect(rows().length).toBe(8);
+      expect(restoreButton(3).disabled).toBe(false);
+    });
+  });
+
   it('tapping a row previews it', async () => {
     await open();
     fireEvent.click(rows()[3].querySelector('button')!);

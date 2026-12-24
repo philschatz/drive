@@ -33,7 +33,6 @@ export type ValidationLists = Map<string, string[]>;
 
 export interface HfBridge {
   watch(docId: string, activeSheet: string): void;
-  switchSheet(sheetId: string): void;
   unwatch(): void;
   setCellContents(sheetId: string, rowId: string, colId: string, value: string): void;
   evalCondFormats(rules: { id: string; conditionType: string; conditionValue?: string; ranges: { rangeRowStart: string; rangeRowEnd: string; rangeColStart: string; rangeColEnd: string }[] }[]): void;
@@ -127,9 +126,6 @@ export function createHfBridge(subscribeQuery: QuerySubscriber): HfBridge {
   return {
     watch(docId: string, activeSheet: string) {
       worker.postMessage({ type: 'watch', docId, activeSheet });
-    },
-    switchSheet(sheetId: string) {
-      worker.postMessage({ type: 'switch-sheet', sheetId });
     },
     unwatch() {
       worker.postMessage({ type: 'unwatch' });

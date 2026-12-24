@@ -39,6 +39,7 @@ import { useAutofillDrag } from './useAutofillDrag';
 import { useDataGridDoc } from './useDataGridDoc';
 import { useSheetActions } from './useSheetActions';
 import { GridHeaderRow } from './GridHeaderRow';
+import { GridPlaceholder } from './GridPlaceholder';
 import { sheetDiff, sheetKinds, sheetToShow, firstDiffCell, type SheetDiff } from './diff-cells';
 import type { ChangeKind } from '../../../../shared/version-changes';
 import { GridSheets, type DropdownUi } from './GridSheets';
@@ -683,7 +684,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
 
   // Load document: HF bridge, metadata subscription, and the active-sheet
   // subscription (`subscribeSheet` also serves the sheet-management handlers).
-  const { subscribeSheet } = useDataGridDoc({
+  const { subscribeSheet, state: gridState } = useDataGridDoc({
     docId,
     initialSheetId,
     history,
@@ -711,8 +712,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
     commitEdit,
     mutate,
     subscribeSheet,
-    refs: { docMetaRef, hfBridgeRef },
-    setCurrentSheetId,
+    refs: { docMetaRef },
     setTick,
     setSelectedCell,
     setSelectionAnchor,
@@ -1787,6 +1787,14 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
           )}
           </div>
         </>
+      )}
+
+      {!(columnDefs.length > 0 && doc2) && (
+        <GridPlaceholder
+          state={gridState}
+          onViewHistory={history.active ? undefined : history.toggleHistory}
+          onAddSheet={canEdit ? handleAddSheet : undefined}
+        />
       )}
 
       </div>

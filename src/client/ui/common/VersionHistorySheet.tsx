@@ -45,6 +45,10 @@ export function VersionHistorySheet({ open, onOpenChange, history }: VersionHist
   useEffect(() => { if (summary) setShownSummary(summary); }, [summary]);
   const loading = summary === null;
 
+  /** The version being restored; a big document takes seconds. */
+  const [restoring, setRestoring] = useState<number | null>(null);
+  const [restoreError, setRestoreError] = useState<string | null>(null);
+
   const handleRestore = async (target: number) => {
     if (
       !confirm(
@@ -52,7 +56,16 @@ export function VersionHistorySheet({ open, onOpenChange, history }: VersionHist
         'This adds a new change that reverts everything after it.',
       )
     ) return;
-    await restoreToVersion(target);
+    setRestoring(target);
+    setRestoreError(null);
+    try {
+      await restoreToVersion(target);
+    } catch (err) {
+      setRestoreError(`Version ${target + 1} was not restored: ${err instanceof Error ? err.message : String(err)}`);
+      return;
+    } finally {
+      setRestoring(null);
+    }
     onOpenChange(false);
   };
 
@@ -84,6 +97,8 @@ export function VersionHistorySheet({ open, onOpenChange, history }: VersionHist
             ))}
           </p>
         </SheetHeader>
+
+        {restoreError && <p className="mt-2 text-sm text-destructive" role="alert">{restoreError}</p>}
 
         {/* The slider, the list's scroll position and a row tap all drive the
             same `version`, so none of them can disagree about what is shown. */}
@@ -135,10 +150,10 @@ export function VersionHistorySheet({ open, onOpenChange, history }: VersionHist
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={isLatest}
+                  disabled={isLatest || restoring !== null}
                   onClick={() => handleRestore(entry.version)}
                 >
-                  Restore
+                  {restoring === entry.version ? 'Restoring…' : 'Restore'}
                 </Button>
               </div>
             );

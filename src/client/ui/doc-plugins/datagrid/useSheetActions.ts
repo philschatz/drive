@@ -4,7 +4,6 @@ import { updateDoc } from '../../worker-api';
 import { sortedEntries, shortId } from './helpers';
 import { pushDocHash } from '../../common/doc-urls';
 import type { DataGridDocMeta } from './useDataGridDoc';
-import type { HfBridge } from './hf-bridge';
 import type { GridCommandContext } from './commands';
 import type { FormulaHighlight } from './FormulaEditor';
 
@@ -13,8 +12,8 @@ export type ClipboardSourceState = { minRow: number; maxRow: number; minCol: num
 
 /**
  * Sheet-management handlers (select/add/rename/delete/hide/unhide/reorder).
- * `subscribeSheet` comes from useDataGridDoc and owns the active-sheet
- * subscription swap; these handlers additionally notify the HF bridge.
+ * `subscribeSheet` comes from useDataGridDoc and is what changes the sheet on
+ * screen (its subscription, the HF worker and `currentSheetId`).
  */
 export function useSheetActions(opts: {
   docId?: string;
@@ -25,9 +24,7 @@ export function useSheetActions(opts: {
   subscribeSheet: (id: string) => void;
   refs: {
     docMetaRef: { current: DataGridDocMeta | null };
-    hfBridgeRef: { current: HfBridge | null };
   };
-  setCurrentSheetId: Dispatch<StateUpdater<string | null>>;
   setTick: Dispatch<StateUpdater<number>>;
   setSelectedCell: Dispatch<StateUpdater<[number, number] | null>>;
   setSelectionAnchor: Dispatch<StateUpdater<[number, number] | null>>;
@@ -48,16 +45,14 @@ export function useSheetActions(opts: {
   handleMoveSheet: (id: string, dir: -1 | 1) => void;
 } {
   const { docId, currentSheetId, editingCell, commitEdit, mutate, subscribeSheet } = opts;
-  const { docMetaRef, hfBridgeRef } = opts.refs;
-  const { setCurrentSheetId, setTick, setSelectedCell, setSelectionAnchor, setEditingCell } = opts;
+  const { docMetaRef } = opts.refs;
+  const { setTick, setSelectedCell, setSelectionAnchor, setEditingCell } = opts;
   const { setSelectedRows, setSelectedCols, setContextMenu, setClipboardSource, setFormulaRefHighlights } = opts;
 
   const handleSelectSheet = useCallback((id: string, skipUrlUpdate = false) => {
     if (id === currentSheetId) return;
     if (editingCell) commitEdit();
-    hfBridgeRef.current?.switchSheet(id);
     subscribeSheet(id);
-    setCurrentSheetId(id);
     setSelectedCell(null);
     setSelectionAnchor(null);
     setEditingCell(null);
@@ -70,7 +65,7 @@ export function useSheetActions(opts: {
     if (!skipUrlUpdate && docId) {
       pushDocHash(docId, `sheets/${id}`);
     }
-  }, [currentSheetId, editingCell, commitEdit, docId, hfBridgeRef, subscribeSheet, setCurrentSheetId, setSelectedCell, setSelectionAnchor, setEditingCell, setSelectedRows, setSelectedCols, setContextMenu, setClipboardSource, setFormulaRefHighlights]);
+  }, [currentSheetId, editingCell, commitEdit, docId, subscribeSheet, setSelectedCell, setSelectionAnchor, setEditingCell, setSelectedRows, setSelectedCols, setContextMenu, setClipboardSource, setFormulaRefHighlights]);
 
   const handleAddSheet = useCallback(() => {
     const m = docMetaRef.current;
@@ -114,12 +109,11 @@ export function useSheetActions(opts: {
     }, id);
     if (id === currentSheetId) {
       const nextId = remaining.length > 0 ? remaining[0][0] : null;
-      setCurrentSheetId(nextId);
-      if (nextId) hfBridgeRef.current?.switchSheet(nextId);
+      if (nextId) subscribeSheet(nextId);
       setSelectedCell(null); setSelectionAnchor(null); setEditingCell(null);
       setSelectedRows(new Set()); setSelectedCols(new Set()); setClipboardSource(null);
     }
-  }, [docId, docMetaRef, currentSheetId, hfBridgeRef, setCurrentSheetId, setSelectedCell, setSelectionAnchor, setEditingCell, setSelectedRows, setSelectedCols, setClipboardSource]);
+  }, [docId, docMetaRef, currentSheetId, subscribeSheet, setSelectedCell, setSelectionAnchor, setEditingCell, setSelectedRows, setSelectedCols, setClipboardSource]);
 
   const handleHideSheet = useCallback((id: string) => {
     const m = docMetaRef.current;
