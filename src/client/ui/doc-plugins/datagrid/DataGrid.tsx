@@ -1387,565 +1387,564 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
 
   return (
     <DocLoader docId={docId}>
-    <div className={'datagrid-page' + (chromeHidden ? ' chrome-hidden' : '')}>
-      <div className="datagrid-top-chrome">
-      {focusMode ? (
-        <FocusTopBar
-          canUndo={canUndo}
-          canRedo={canRedo}
-          onUndo={undo}
-          onRedo={redo}
-          onDone={exitFocusMode}
-          onOpenFormat={canEdit ? () => setFormatSheetOpen(true) : undefined}
-        />
-      ) : (
-      <DocumentTitleBar
-        icon="grid_on"
-        title={gridName}
-        titleEditable={canEdit}
-        onRename={(value) => {
-          const name = value.trim() || 'Spreadsheet';
-          setGridName(name);
-          if (docId) updateDoc(docId, (d, name) => { d.name = name; }, name);
-          document.title = name + ' - Spreadsheet';
-        }}
-        docId={docId}
-        // A peer's focused path here is the cell they have selected, not an edit
-        // in progress, so the dots carry the plain name.
-        peerTitle={peer => peerDisplayName(peer.peerId, peer.value?.userGroupId)}
-        onToggleHistory={history.toggleHistory}
-        historyActive={history.active}
-        hasValidationErrors={validationErrors.length > 0}
-        sourcePath={focusPath}
-        onUndo={canEdit ? undo : undefined}
-        onRedo={canEdit ? redo : undefined}
-        canUndo={canUndo}
-        canRedo={canRedo}
-        // The bar sits above the grid's own scroll container in a fixed-height
-        // flex column, so .datagrid-top-chrome positions and hides it.
-        sticky={false}
-      />
-      )}
-      </div>
-      <HistorySlider history={history} />
-      <div className="datagrid-body">
-      <div className="datagrid-main" style={noAccess ? { opacity: 0.4, pointerEvents: 'none' as const } : undefined}>
-
-      {columnDefs.length > 0 && doc2 && (
-        <>
-          {syncing && (
-            <div className="hf-sync-bar">
-              <div className="hf-sync-bar-fill" />
-            </div>
+      <div className={'datagrid-page' + (chromeHidden ? ' chrome-hidden' : '')}>
+        <div className="datagrid-top-chrome">
+          {focusMode ? (
+            <FocusTopBar
+              canUndo={canUndo}
+              canRedo={canRedo}
+              onUndo={undo}
+              onRedo={redo}
+              onDone={exitFocusMode}
+              onOpenFormat={canEdit ? () => setFormatSheetOpen(true) : undefined}
+            />
+          ) : (
+            <DocumentTitleBar
+              icon="grid_on"
+              title={gridName}
+              titleEditable={canEdit}
+              onRename={(value) => {
+                const name = value.trim() || 'Spreadsheet';
+                setGridName(name);
+                if (docId) updateDoc(docId, (d, name) => { d.name = name; }, name);
+                document.title = name + ' - Spreadsheet';
+              }}
+              docId={docId}
+              // A peer's focused path here is the cell they have selected, not an edit
+              // in progress, so the dots carry the plain name.
+              peerTitle={peer => peerDisplayName(peer.peerId, peer.value?.userGroupId)}
+              onToggleHistory={history.toggleHistory}
+              historyActive={history.active}
+              hasValidationErrors={validationErrors.length > 0}
+              sourcePath={focusPath}
+              onUndo={canEdit ? undo : undefined}
+              onRedo={canEdit ? redo : undefined}
+              canUndo={canUndo}
+              canRedo={canRedo}
+              // The bar sits above the grid's own scroll container in a fixed-height
+              // flex column, so .datagrid-top-chrome positions and hides it.
+              sticky={false}
+            />
           )}
+        </div>
+        <HistorySlider history={history} />
+        <div className="datagrid-body">
+          <div className="datagrid-main" style={noAccess ? { opacity: 0.4, pointerEvents: 'none' as const } : undefined}>
 
-          {/* Grid table + sheet tabs wrapper */}
-          <div className="datagrid-wrapper">
-          <ContextMenu modal={false} onOpenChange={(open: boolean) => { if (!open) setContextMenu(null); }}>
-          <ContextMenuTrigger asChild>
-          <div className="datagrid-container" ref={tableRef} tabIndex={0}>
-            <table className="datagrid-table" style={{ width: columnDefs.reduce((sum, col, i) => sum + ((resizingCol?.index === i ? resizingCol.width : col.width) || 100), 48) }}>
-              <thead>
-                <tr>
-                  <GridHeaderRow
-                    diffCols={diffCols}
-                    columnDefs={columnDefs}
-                    visibleColOriginalIndices={visibleColOriginalIndices}
-                    frozenColOffsets={frozenColOffsets}
-                    frozenColCount={frozenColCount}
-                    frozenRowCount={frozenRowCount}
-                    selectedCols={selectedCols}
-                    selectedCell={selectedCell}
-                    colHiddenGaps={colHiddenGaps}
-                    dropIndicator={dropIndicator}
-                    resizingCol={resizingCol}
-                    onSelectAll={() => {
-                      if (visibleColIds.length === 0 || visibleRowIds.length === 0) return;
-                      setContextMenu(null);
-                      setSelectedRows(new Set());
-                      setSelectedCols(new Set());
-                      setSelectedCell([0, 0]);
-                      setSelectionAnchor([visibleColIds.length - 1, visibleRowIds.length - 1]);
-                    }}
-                    onHeaderClick={handleHeaderClick}
-                    onHeaderContextMenu={handleHeaderContextMenu}
-                    onHeaderMouseDown={handleHeaderMouseDown}
-                    headerLongPress={headerLongPress}
-                    onUnhideLines={unhideLines}
-                    onResizeMouseDown={handleResizeMouseDown}
-                    onAutoFitColumn={autoFitColumn}
-                  />
-                </tr>
-              </thead>
-              <tbody>
-                {(() => {
-                  const totalRows = visibleRowIds.length;
-                  // Row positions come from the cumulative offsets, so rows with
-                  // custom heights stay aligned with the scroll position.
-                  const firstVisible = rowAtOffset(rowOffsets, scrollTop);
-                  // Always render frozen rows (they're sticky and must stay in the DOM)
-                  const startRow = Math.max(frozenRowCount, firstVisible - OVERSCAN);
-                  const lastVisible = rowAtOffset(rowOffsets, scrollTop + viewportHeight);
-                  const endRow = Math.min(totalRows, lastVisible + 1 + OVERSCAN);
-                  // Build row indices: frozen rows first (always rendered), then virtualized window
-                  const rowIndicesToRender: number[] = [];
-                  for (let i = 0; i < frozenRowCount && i < totalRows; i++) rowIndicesToRender.push(i);
-                  // Spacer insertion point: after frozen rows, before virtualized rows
-                  const spacerHeight = startRow > frozenRowCount ? rowOffsets[startRow] - rowOffsets[frozenRowCount] : 0;
-                  for (let i = startRow; i < endRow; i++) rowIndicesToRender.push(i);
-                  let spacerInserted = false;
-                  return (
-                    <>
-                      {rowIndicesToRender.map((ri) => {
-                  const rowId = visibleRowIds[ri];
-                  // Insert spacer between frozen rows and virtualized rows
-                  const needSpacer = !spacerInserted && ri >= frozenRowCount && spacerHeight > 0;
-                  if (needSpacer) spacerInserted = true;
-                  const isRowSelected = selectedRows.has(ri);
-                  let dropClass = '';
-                  if (dropIndicator?.type === 'row') {
-                    if (dropIndicator.index === ri) dropClass = ' drop-above';
-                    else if (dropIndicator.index === ri + 1 && ri === visibleRowIds.length - 1) dropClass = ' drop-below';
-                  }
-                  const isFrozenRow = ri < frozenRowCount;
-                  const isLastFrozenRow = ri === frozenRowCount - 1;
-                  const frozenRowTop = isFrozenRow ? frozenRowOffsets[ri] : undefined;
-                  const rowGap = rowHiddenGaps.find(g => g.beforeVisualIndex === ri);
-                  return (
-                    <>
-                      {needSpacer && (
-                        <tr key="frozen-spacer" style={{ height: spacerHeight + 'px' }}>
-                          <td colSpan={visibleColIds.length + 1} />
-                        </tr>
-                      )}
-                      {rowGap && (
-                        <tr key={`unhide-row-${ri}`} className="datagrid-row-unhide-tr">
-                          <td className="datagrid-row-unhide" colSpan={visibleColIds.length + 1} onClick={() => unhideLines('row', rowGap.hiddenIds)} title={`Show ${rowGap.hiddenIds.length} hidden row${rowGap.hiddenIds.length > 1 ? 's' : ''}`}>
-                            <span className="material-symbols-outlined" style={{ fontSize: '0.75rem' }}>unfold_more</span>
-                          </td>
-                        </tr>
-                      )}
-                    <tr key={rowId} style={{ height: rowHeights[ri] + 'px' }}>
-                      <td
-                        className={'datagrid-row-header' + (isRowSelected ? ' selected' : selectedCell && selectedCell[1] === ri ? ' active' : '') + dropClass + (isLastFrozenRow ? ' frozen-row-last' : '')}
-                        // Pinned in both axes: above plain row headers (which scroll
-                        // beneath it) but below the column headers. See the z-index
-                        // ladder in datagrid.css.
-                        style={isFrozenRow ? { position: 'sticky', left: 0, top: frozenRowTop, zIndex: 5 } : undefined}
-                        data-row-index={ri}
-                        data-mark={diffRows.get(ri)}
-                        onClick={(e: any) => handleHeaderClick('row', ri, e)}
-                        onContextMenu={(e: any) => handleHeaderContextMenu('row', ri, e)}
-                        onMouseDown={(e: any) => handleHeaderMouseDown('row', ri, e)}
-                        {...headerLongPress('row', ri)}
-                      >
-                        {visibleRowOriginalIndices[ri] + 1}
-                      </td>
-                      {visibleColIds.map((colId, ci) => {
-                        const isSelected = selectedCell && selectedCell[0] === ci && selectedCell[1] === ri;
-                        const isEditing = editingCell && editingCell[0] === ci && editingCell[1] === ri;
-                        const peers = peerCellMap[`${ci}:${ri}`];
-                        const refInfo = refHighlightMap.get(`${ci}:${ri}`);
-                        const diffInfo = diffCellMap.get(`${ci}:${ri}`);
-                        const rawValue = currentSheet?.cells[`${rowId}:${colId}`]?.value || '';
-                        let display = getDisplayValue(computedValues, rawValue, effectiveSheetId ?? '', rowId, colId);
-                        const dropdown = hasDropdowns ? dropdownAt(ci, ri) : null;
-                        // A value that got in without being typed (paste, autofill, a
-                        // formula, a peer) and isn't a choice. Errors show as errors.
-                        const offChoice = !!dropdown?.choices && !isEditing && display.trim() !== ''
-                          && !display.startsWith('#') && matchChoice(display, dropdown.choices) === null;
-                        const cellFmt = formatCache.get(`${visibleRowOriginalIndices[ri]}:${visibleColOriginalIndices[ci]}`);
-                        const mcKey = `${effectiveSheetId}:${rowId}:${colId}`;
-                        const isEvaluating = rawValue.startsWith('=') && !computedValues?.has(mcKey);
-                        const mcStats = mcResults?.cells.get(mcKey);
-                        const isMcSource = mcResults?.sources.has(mcKey);
-                        if (mcStats && !display.startsWith('#')) {
-                          display = formatDistValue(mcStats.mean, mcStats.stdev);
-                        }
-                        const inRange = selectionRange && ci >= selectionRange.minCol && ci <= selectionRange.maxCol && ri >= selectionRange.minRow && ri <= selectionRange.maxRow;
-                        const inAutofillTarget = autofillTarget && ci >= autofillTarget.minCol && ci <= autofillTarget.maxCol && ri >= autofillTarget.minRow && ri <= autofillTarget.maxRow;
-                        const showAutofillHandle = autofillHandleCell && autofillHandleCell[0] === ci && autofillHandleCell[1] === ri && !autofillDragRef.current;
+            {columnDefs.length > 0 && doc2 && (
+              <>
+                {syncing && (
+                  <div className="hf-sync-bar">
+                    <div className="hf-sync-bar-fill" />
+                  </div>
+                )}
 
-                        // Per-cell style pipeline (format → conditional → numFmt → overlays → frozen)
-                        const { style: cellStyle, display: formattedDisplay } = buildCellStyle({
-                          format: cellFmt,
-                          display,
-                          conditionalFormats: currentSheet?.conditionalFormats,
-                          rowId, colId,
-                          cfRowIdxMap, cfColIdxMap,
-                          condFormatResults: condFormatResultsRef.current,
-                          peers, refInfo, clipboardSource,
-                          // The selection outline says "selected" louder than a diff could.
-                          diff: diffInfo && !isSelected ? { kind: diffInfo.kind } : undefined,
-                          ci, ri,
-                          isFrozenCol: ci < frozenColCount,
-                          isFrozenRow: ri < frozenRowCount,
-                          frozenColOffsets, frozenRowTop,
-                          isSpillTarget: spillTargetsRef.current.has(`${effectiveSheetId}:${rowId}:${colId}`),
-                        });
-                        display = formattedDisplay;
-                        // A removed cell is empty now; show what it held, as a ghost.
-                        const ghostValue = diffInfo?.kind === 'removed' && rawValue === '' && diffInfo.before !== undefined;
-                        if (ghostValue) display = diffInfo.before!;
-
-                        const isLastFrozenCol = ci === frozenColCount - 1;
-                        const isLastFrozenRow = ri === frozenRowCount - 1;
-                        const frozenClass = (isLastFrozenCol ? ' frozen-col-last' : '') + (isLastFrozenRow ? ' frozen-row-last' : '');
-
-                        return (
-                          <td
-                            key={colId}
-                            className={'datagrid-cell' + (dropdown ? ' has-dropdown' : '') + (isSelected && !refInfo && !isEditing ? ' selected' : '') + (isEditing ? ' editing' : '') + (inRange && isMultiSelect ? ' in-range' : '') + (inAutofillTarget ? ' autofill-target' : '') + (isRowSelected || selectedCols.has(ci) ? ' header-selected' : '') + (peers ? ' peer-focused' : '') + (refInfo ? ' formula-ref-highlight' : '') + (isMcSource ? ' dist-source' : mcStats ? ' dist-dependent' : '') + (spillTargetsRef.current.has(`${effectiveSheetId}:${rowId}:${colId}`) ? ' spill-target' : '') + (isEvaluating ? ' evaluating' : '') + frozenClass}
-                            style={Object.keys(cellStyle).length > 0 ? cellStyle : undefined}
-                            title={mcStats ? `μ=${mcStats.mean.toFixed(2)} σ=${mcStats.stdev.toFixed(2)} [P5=${mcStats.p5.toFixed(2)}, P95=${mcStats.p95.toFixed(2)}]` : peers ? `${peerDisplayName(peers.peerId, peers.userGroupId)} is editing` : undefined}
-                            data-cell-col={ci}
-                            data-cell-row={ri}
-                            data-diff={diffInfo?.kind}
-                            data-ghost={ghostValue ? '' : undefined}
-                            data-off-choice={offChoice ? '' : undefined}
-                            onMouseDown={(e: any) => {
-                              if (e.button !== 0) return;
-                              if (isEditing) return; // clicking the cell being edited keeps the edit
-                              if (editingCell) commitEdit();
-                              // Suppress the native drag-select (which would otherwise
-                              // smear a text selection across the page once the pointer
-                              // leaves the table); focus is set explicitly below.
-                              e.preventDefault();
-                              if (e.shiftKey && selectedCell) {
-                                if (!selectionAnchor) setSelectionAnchor([...selectedCell] as [number, number]);
-                                setSelectedCell([ci, ri]);
-                                tableRef.current?.focus();
-                              } else {
-                                selectCell(ci, ri);
-                                cellDragRef.current = { anchor: [ci, ri] };
-                              }
-                            }}
-                            onDblClick={() => {
-                              startEditing(ci, ri);
-                              pendingEditorFocusRef.current = true;
-                            }}
-                            // Touch drag starting inside the selection resizes it; the
-                            // touch-action CSS on .selected/.in-range keeps the browser
-                            // from hijacking these drags for scrolling. Mouse keeps the
-                            // existing mousedown drag-select path.
-                            onPointerDown={(e: any) => {
-                              if (e.pointerType === 'mouse') return;
-                              if (editingCell) return;
-                              const inSel = selRect && ci >= selRect.minCol && ci <= selRect.maxCol && ri >= selRect.minRow && ri <= selRect.maxRow;
-                              if (!inSel) return;
-                              touchSelRef.current = { pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, startCell: [ci, ri], active: false };
-                              e.currentTarget.setPointerCapture(e.pointerId);
-                            }}
-                            onPointerMove={(e: any) => {
-                              const ts = touchSelRef.current;
-                              if (!ts || e.pointerId !== ts.pointerId) return;
-                              if (!ts.active) {
-                                // Small move threshold so a plain tap still just selects
-                                if (Math.abs(e.clientX - ts.startX) + Math.abs(e.clientY - ts.startY) < 8) return;
-                                ts.active = true;
-                                setSelectionAnchor(ts.startCell);
-                              }
-                              const el = tableRef.current;
-                              if (!el) return;
-                              const rect = el.getBoundingClientRect();
-                              setSelectedCell(pointToCell(e.clientX, e.clientY, {
-                                containerLeft: rect.left,
-                                containerTop: rect.top,
-                                scrollLeft: el.scrollLeft,
-                                scrollTop: el.scrollTop,
-                                colWidths: columnDefs.map((c: any) => c.width || 100),
-                                rowOffsets,
-                                headerHeight,
-                                rowHeaderWidth: 48,
-                                frozenRowCount,
-                                frozenColCount,
-                              }));
-                            }}
-                            onPointerUp={(e: any) => {
-                              const ts = touchSelRef.current;
-                              if (!ts || ts.pointerId !== e.pointerId) return;
-                              touchSelRef.current = null;
-                              // A captured tap without movement doesn't produce compat
-                              // mouse events (touch-action: none) — collapse the
-                              // selection to the tapped cell ourselves.
-                              if (!ts.active) selectCell(ts.startCell[0], ts.startCell[1]);
-                            }}
-                            onPointerCancel={(e: any) => {
-                              if (touchSelRef.current?.pointerId === e.pointerId) touchSelRef.current = null;
-                            }}
-                            onContextMenu={() => {
-                              if (!isSelected && !inRange) selectCell(ci, ri);
-                              setContextMenu({ type: 'cell', indices: [] });
-                            }}
-                          >
-                            {isEditing ? (
-                              // Editing happens in the bottom editor bar; the cell
-                              // itself just mirrors the in-progress text.
-                              <span className="datagrid-cell-editing-text">{editValue}</span>
-                            ) : isAccountingFormat(cellFmt?.numFmt) && !display.startsWith('#') ? (
-                              <span className="datagrid-cell-accounting">
-                                <span className="acct-symbol">$</span>
-                                <span className="acct-value">{display}</span>
-                              </span>
-                            ) : (
-                              <span className={display.startsWith('#') ? 'datagrid-cell-error' : rawValue.startsWith('=') ? 'datagrid-formula' : ''} title={display.startsWith('#') ? (errorMessages.get(`${effectiveSheetId}:${rowId}:${colId}`) || display) : undefined}>{display}</span>
-                            )}
-                            {dropdown && !isEditing && (isSelected && canEdit ? (
-                              // A real button only on the selected cell: elsewhere a
-                              // tap selects the cell, as on any other cell.
-                              <button
-                                type="button"
-                                className="datagrid-dropdown-btn"
-                                aria-label="Choose a value"
-                                title="Choose a value"
-                                data-testid="dropdown-chevron"
-                                onMouseDown={(e: any) => { e.stopPropagation(); e.preventDefault(); }}
-                                onPointerDown={(e: any) => e.stopPropagation()}
-                                onDblClick={(e: any) => e.stopPropagation()}
-                                onClick={(e: any) => { e.stopPropagation(); openChoicePicker(ci, ri, dropdown.ruleId); }}
-                              >
-                                <span className="material-symbols-outlined datagrid-dropdown-glyph" aria-hidden="true" />
-                              </button>
-                            ) : (
-                              <div className="datagrid-dropdown-hint material-symbols-outlined datagrid-dropdown-glyph" aria-hidden="true" />
-                            ))}
-                            {offChoice && <div className="datagrid-off-choice" title="Not one of the choices" />}
-                            {showAutofillHandle && (
-                              <div
-                                className="autofill-handle"
-                                onMouseDown={(e: any) => {
-                                  e.stopPropagation();
-                                  e.preventDefault();
-                                  const src = selectionRange && isMultiSelect
-                                    ? selectionRange
-                                    : { minCol: ci, maxCol: ci, minRow: ri, maxRow: ri };
-                                  autofillDragRef.current = { sourceRange: src };
+                {/* Grid table + sheet tabs wrapper */}
+                <div className="datagrid-wrapper">
+                  <ContextMenu modal={false} onOpenChange={(open: boolean) => { if (!open) setContextMenu(null); }}>
+                    <ContextMenuTrigger asChild>
+                      <div className="datagrid-container" ref={tableRef} tabIndex={0}>
+                        <table className="datagrid-table" style={{ width: columnDefs.reduce((sum, col, i) => sum + ((resizingCol?.index === i ? resizingCol.width : col.width) || 100), 48) }}>
+                          <thead>
+                            <tr>
+                              <GridHeaderRow
+                                diffCols={diffCols}
+                                columnDefs={columnDefs}
+                                visibleColOriginalIndices={visibleColOriginalIndices}
+                                frozenColOffsets={frozenColOffsets}
+                                frozenColCount={frozenColCount}
+                                frozenRowCount={frozenRowCount}
+                                selectedCols={selectedCols}
+                                selectedCell={selectedCell}
+                                colHiddenGaps={colHiddenGaps}
+                                dropIndicator={dropIndicator}
+                                resizingCol={resizingCol}
+                                onSelectAll={() => {
+                                  if (visibleColIds.length === 0 || visibleRowIds.length === 0) return;
+                                  setContextMenu(null);
+                                  setSelectedRows(new Set());
+                                  setSelectedCols(new Set());
+                                  setSelectedCell([0, 0]);
+                                  setSelectionAnchor([visibleColIds.length - 1, visibleRowIds.length - 1]);
                                 }}
+                                onHeaderClick={handleHeaderClick}
+                                onHeaderContextMenu={handleHeaderContextMenu}
+                                onHeaderMouseDown={handleHeaderMouseDown}
+                                headerLongPress={headerLongPress}
+                                onUnhideLines={unhideLines}
+                                onResizeMouseDown={handleResizeMouseDown}
+                                onAutoFitColumn={autoFitColumn}
                               />
-                            )}
-                            {/* Corner decorations — purely visual (pointer-events: none):
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {(() => {
+                              const totalRows = visibleRowIds.length;
+                              // Row positions come from the cumulative offsets, so rows with
+                              // custom heights stay aligned with the scroll position.
+                              const firstVisible = rowAtOffset(rowOffsets, scrollTop);
+                              // Always render frozen rows (they're sticky and must stay in the DOM)
+                              const startRow = Math.max(frozenRowCount, firstVisible - OVERSCAN);
+                              const lastVisible = rowAtOffset(rowOffsets, scrollTop + viewportHeight);
+                              const endRow = Math.min(totalRows, lastVisible + 1 + OVERSCAN);
+                              // Build row indices: frozen rows first (always rendered), then virtualized window
+                              const rowIndicesToRender: number[] = [];
+                              for (let i = 0; i < frozenRowCount && i < totalRows; i++) rowIndicesToRender.push(i);
+                              // Spacer insertion point: after frozen rows, before virtualized rows
+                              const spacerHeight = startRow > frozenRowCount ? rowOffsets[startRow] - rowOffsets[frozenRowCount] : 0;
+                              for (let i = startRow; i < endRow; i++) rowIndicesToRender.push(i);
+                              let spacerInserted = false;
+                              return (
+                                <>
+                                  {rowIndicesToRender.map((ri) => {
+                                    const rowId = visibleRowIds[ri];
+                                    // Insert spacer between frozen rows and virtualized rows
+                                    const needSpacer = !spacerInserted && ri >= frozenRowCount && spacerHeight > 0;
+                                    if (needSpacer) spacerInserted = true;
+                                    const isRowSelected = selectedRows.has(ri);
+                                    let dropClass = '';
+                                    if (dropIndicator?.type === 'row') {
+                                      if (dropIndicator.index === ri) dropClass = ' drop-above';
+                                      else if (dropIndicator.index === ri + 1 && ri === visibleRowIds.length - 1) dropClass = ' drop-below';
+                                    }
+                                    const isFrozenRow = ri < frozenRowCount;
+                                    const isLastFrozenRow = ri === frozenRowCount - 1;
+                                    const frozenRowTop = isFrozenRow ? frozenRowOffsets[ri] : undefined;
+                                    const rowGap = rowHiddenGaps.find(g => g.beforeVisualIndex === ri);
+                                    return (
+                                      <>
+                                        {needSpacer && (
+                                          <tr key="frozen-spacer" style={{ height: spacerHeight + 'px' }}>
+                                            <td colSpan={visibleColIds.length + 1} />
+                                          </tr>
+                                        )}
+                                        {rowGap && (
+                                          <tr key={`unhide-row-${ri}`} className="datagrid-row-unhide-tr">
+                                            <td className="datagrid-row-unhide" colSpan={visibleColIds.length + 1} onClick={() => unhideLines('row', rowGap.hiddenIds)} title={`Show ${rowGap.hiddenIds.length} hidden row${rowGap.hiddenIds.length > 1 ? 's' : ''}`}>
+                                              <span className="material-symbols-outlined" style={{ fontSize: '0.75rem' }}>unfold_more</span>
+                                            </td>
+                                          </tr>
+                                        )}
+                                        <tr key={rowId} style={{ height: rowHeights[ri] + 'px' }}>
+                                          <td
+                                            className={'datagrid-row-header' + (isRowSelected ? ' selected' : selectedCell && selectedCell[1] === ri ? ' active' : '') + dropClass + (isLastFrozenRow ? ' frozen-row-last' : '')}
+                                            // Pinned in both axes: above plain row headers (which scroll
+                                            // beneath it) but below the column headers. See the z-index
+                                            // ladder in datagrid.css.
+                                            style={isFrozenRow ? { position: 'sticky', left: 0, top: frozenRowTop, zIndex: 5 } : undefined}
+                                            data-row-index={ri}
+                                            data-mark={diffRows.get(ri)}
+                                            onClick={(e: any) => handleHeaderClick('row', ri, e)}
+                                            onContextMenu={(e: any) => handleHeaderContextMenu('row', ri, e)}
+                                            onMouseDown={(e: any) => handleHeaderMouseDown('row', ri, e)}
+                                            {...headerLongPress('row', ri)}
+                                          >
+                                            {visibleRowOriginalIndices[ri] + 1}
+                                          </td>
+                                          {visibleColIds.map((colId, ci) => {
+                                            const isSelected = selectedCell && selectedCell[0] === ci && selectedCell[1] === ri;
+                                            const isEditing = editingCell && editingCell[0] === ci && editingCell[1] === ri;
+                                            const peers = peerCellMap[`${ci}:${ri}`];
+                                            const refInfo = refHighlightMap.get(`${ci}:${ri}`);
+                                            const diffInfo = diffCellMap.get(`${ci}:${ri}`);
+                                            const rawValue = currentSheet?.cells[`${rowId}:${colId}`]?.value || '';
+                                            let display = getDisplayValue(computedValues, rawValue, effectiveSheetId ?? '', rowId, colId);
+                                            const dropdown = hasDropdowns ? dropdownAt(ci, ri) : null;
+                                            // A value that got in without being typed (paste, autofill, a
+                                            // formula, a peer) and isn't a choice. Errors show as errors.
+                                            const offChoice = !!dropdown?.choices && !isEditing && display.trim() !== ''
+                                              && !display.startsWith('#') && matchChoice(display, dropdown.choices) === null;
+                                            const cellFmt = formatCache.get(`${visibleRowOriginalIndices[ri]}:${visibleColOriginalIndices[ci]}`);
+                                            const mcKey = `${effectiveSheetId}:${rowId}:${colId}`;
+                                            const isEvaluating = rawValue.startsWith('=') && !computedValues?.has(mcKey);
+                                            const mcStats = mcResults?.cells.get(mcKey);
+                                            const isMcSource = mcResults?.sources.has(mcKey);
+                                            if (mcStats && !display.startsWith('#')) {
+                                              display = formatDistValue(mcStats.mean, mcStats.stdev);
+                                            }
+                                            const inRange = selectionRange && ci >= selectionRange.minCol && ci <= selectionRange.maxCol && ri >= selectionRange.minRow && ri <= selectionRange.maxRow;
+                                            const inAutofillTarget = autofillTarget && ci >= autofillTarget.minCol && ci <= autofillTarget.maxCol && ri >= autofillTarget.minRow && ri <= autofillTarget.maxRow;
+                                            const showAutofillHandle = autofillHandleCell && autofillHandleCell[0] === ci && autofillHandleCell[1] === ri && !autofillDragRef.current;
+
+                                            // Per-cell style pipeline (format → conditional → numFmt → overlays → frozen)
+                                            const { style: cellStyle, display: formattedDisplay } = buildCellStyle({
+                                              format: cellFmt,
+                                              display,
+                                              conditionalFormats: currentSheet?.conditionalFormats,
+                                              rowId, colId,
+                                              cfRowIdxMap, cfColIdxMap,
+                                              condFormatResults: condFormatResultsRef.current,
+                                              peers, refInfo, clipboardSource,
+                                              // The selection outline says "selected" louder than a diff could.
+                                              diff: diffInfo && !isSelected ? { kind: diffInfo.kind } : undefined,
+                                              ci, ri,
+                                              isFrozenCol: ci < frozenColCount,
+                                              isFrozenRow: ri < frozenRowCount,
+                                              frozenColOffsets, frozenRowTop,
+                                              isSpillTarget: spillTargetsRef.current.has(`${effectiveSheetId}:${rowId}:${colId}`),
+                                            });
+                                            display = formattedDisplay;
+                                            // A removed cell is empty now; show what it held, as a ghost.
+                                            const ghostValue = diffInfo?.kind === 'removed' && rawValue === '' && diffInfo.before !== undefined;
+                                            if (ghostValue) display = diffInfo.before!;
+
+                                            const isLastFrozenCol = ci === frozenColCount - 1;
+                                            const isLastFrozenRow = ri === frozenRowCount - 1;
+                                            const frozenClass = (isLastFrozenCol ? ' frozen-col-last' : '') + (isLastFrozenRow ? ' frozen-row-last' : '');
+
+                                            return (
+                                              <td
+                                                key={colId}
+                                                className={'datagrid-cell' + (dropdown ? ' has-dropdown' : '') + (isSelected && !refInfo && !isEditing ? ' selected' : '') + (isEditing ? ' editing' : '') + (inRange && isMultiSelect ? ' in-range' : '') + (inAutofillTarget ? ' autofill-target' : '') + (isRowSelected || selectedCols.has(ci) ? ' header-selected' : '') + (peers ? ' peer-focused' : '') + (refInfo ? ' formula-ref-highlight' : '') + (isMcSource ? ' dist-source' : mcStats ? ' dist-dependent' : '') + (spillTargetsRef.current.has(`${effectiveSheetId}:${rowId}:${colId}`) ? ' spill-target' : '') + (isEvaluating ? ' evaluating' : '') + frozenClass}
+                                                style={Object.keys(cellStyle).length > 0 ? cellStyle : undefined}
+                                                title={mcStats ? `μ=${mcStats.mean.toFixed(2)} σ=${mcStats.stdev.toFixed(2)} [P5=${mcStats.p5.toFixed(2)}, P95=${mcStats.p95.toFixed(2)}]` : peers ? `${peerDisplayName(peers.peerId, peers.userGroupId)} is editing` : undefined}
+                                                data-cell-col={ci}
+                                                data-cell-row={ri}
+                                                data-diff={diffInfo?.kind}
+                                                data-ghost={ghostValue ? '' : undefined}
+                                                data-off-choice={offChoice ? '' : undefined}
+                                                onMouseDown={(e: any) => {
+                                                  if (e.button !== 0) return;
+                                                  if (isEditing) return; // clicking the cell being edited keeps the edit
+                                                  if (editingCell) commitEdit();
+                                                  // Suppress the native drag-select (which would otherwise
+                                                  // smear a text selection across the page once the pointer
+                                                  // leaves the table); focus is set explicitly below.
+                                                  e.preventDefault();
+                                                  if (e.shiftKey && selectedCell) {
+                                                    if (!selectionAnchor) setSelectionAnchor([...selectedCell] as [number, number]);
+                                                    setSelectedCell([ci, ri]);
+                                                    tableRef.current?.focus();
+                                                  } else {
+                                                    selectCell(ci, ri);
+                                                    cellDragRef.current = { anchor: [ci, ri] };
+                                                  }
+                                                }}
+                                                onDblClick={() => {
+                                                  startEditing(ci, ri);
+                                                  pendingEditorFocusRef.current = true;
+                                                }}
+                                                // Touch drag starting inside the selection resizes it; the
+                                                // touch-action CSS on .selected/.in-range keeps the browser
+                                                // from hijacking these drags for scrolling. Mouse keeps the
+                                                // existing mousedown drag-select path.
+                                                onPointerDown={(e: any) => {
+                                                  if (e.pointerType === 'mouse') return;
+                                                  if (editingCell) return;
+                                                  const inSel = selRect && ci >= selRect.minCol && ci <= selRect.maxCol && ri >= selRect.minRow && ri <= selRect.maxRow;
+                                                  if (!inSel) return;
+                                                  touchSelRef.current = { pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, startCell: [ci, ri], active: false };
+                                                  e.currentTarget.setPointerCapture(e.pointerId);
+                                                }}
+                                                onPointerMove={(e: any) => {
+                                                  const ts = touchSelRef.current;
+                                                  if (!ts || e.pointerId !== ts.pointerId) return;
+                                                  if (!ts.active) {
+                                                    // Small move threshold so a plain tap still just selects
+                                                    if (Math.abs(e.clientX - ts.startX) + Math.abs(e.clientY - ts.startY) < 8) return;
+                                                    ts.active = true;
+                                                    setSelectionAnchor(ts.startCell);
+                                                  }
+                                                  const el = tableRef.current;
+                                                  if (!el) return;
+                                                  const rect = el.getBoundingClientRect();
+                                                  setSelectedCell(pointToCell(e.clientX, e.clientY, {
+                                                    containerLeft: rect.left,
+                                                    containerTop: rect.top,
+                                                    scrollLeft: el.scrollLeft,
+                                                    scrollTop: el.scrollTop,
+                                                    colWidths: columnDefs.map((c: any) => c.width || 100),
+                                                    rowOffsets,
+                                                    headerHeight,
+                                                    rowHeaderWidth: 48,
+                                                    frozenRowCount,
+                                                    frozenColCount,
+                                                  }));
+                                                }}
+                                                onPointerUp={(e: any) => {
+                                                  const ts = touchSelRef.current;
+                                                  if (!ts || ts.pointerId !== e.pointerId) return;
+                                                  touchSelRef.current = null;
+                                                  // A captured tap without movement doesn't produce compat
+                                                  // mouse events (touch-action: none) — collapse the
+                                                  // selection to the tapped cell ourselves.
+                                                  if (!ts.active) selectCell(ts.startCell[0], ts.startCell[1]);
+                                                }}
+                                                onPointerCancel={(e: any) => {
+                                                  if (touchSelRef.current?.pointerId === e.pointerId) touchSelRef.current = null;
+                                                }}
+                                                onContextMenu={() => {
+                                                  if (!isSelected && !inRange) selectCell(ci, ri);
+                                                  setContextMenu({ type: 'cell', indices: [] });
+                                                }}
+                                              >
+                                                {isEditing ? (
+                                                  // Editing happens in the bottom editor bar; the cell
+                                                  // itself just mirrors the in-progress text.
+                                                  <span className="datagrid-cell-editing-text">{editValue}</span>
+                                                ) : isAccountingFormat(cellFmt?.numFmt) && !display.startsWith('#') ? (
+                                                  <span className="datagrid-cell-accounting">
+                                                    <span className="acct-symbol">$</span>
+                                                    <span className="acct-value">{display}</span>
+                                                  </span>
+                                                ) : (
+                                                  <span className={display.startsWith('#') ? 'datagrid-cell-error' : rawValue.startsWith('=') ? 'datagrid-formula' : ''} title={display.startsWith('#') ? (errorMessages.get(`${effectiveSheetId}:${rowId}:${colId}`) || display) : undefined}>{display}</span>
+                                                )}
+                                                {dropdown && !isEditing && (isSelected && canEdit ? (
+                                                  // A real button only on the selected cell: elsewhere a
+                                                  // tap selects the cell, as on any other cell.
+                                                  <button
+                                                    type="button"
+                                                    className="datagrid-dropdown-btn"
+                                                    aria-label="Choose a value"
+                                                    title="Choose a value"
+                                                    data-testid="dropdown-chevron"
+                                                    onMouseDown={(e: any) => { e.stopPropagation(); e.preventDefault(); }}
+                                                    onPointerDown={(e: any) => e.stopPropagation()}
+                                                    onDblClick={(e: any) => e.stopPropagation()}
+                                                    onClick={(e: any) => { e.stopPropagation(); openChoicePicker(ci, ri, dropdown.ruleId); }}
+                                                  >
+                                                    <span className="material-symbols-outlined datagrid-dropdown-glyph" aria-hidden="true" />
+                                                  </button>
+                                                ) : (
+                                                  <div className="datagrid-dropdown-hint material-symbols-outlined datagrid-dropdown-glyph" aria-hidden="true" />
+                                                ))}
+                                                {offChoice && <div className="datagrid-off-choice" title="Not one of the choices" />}
+                                                {showAutofillHandle && (
+                                                  <div
+                                                    className="autofill-handle"
+                                                    onMouseDown={(e: any) => {
+                                                      e.stopPropagation();
+                                                      e.preventDefault();
+                                                      const src = selectionRange && isMultiSelect
+                                                        ? selectionRange
+                                                        : { minCol: ci, maxCol: ci, minRow: ri, maxRow: ri };
+                                                      autofillDragRef.current = { sourceRange: src };
+                                                    }}
+                                                  />
+                                                )}
+                                                {/* Corner decorations — purely visual (pointer-events: none):
                                 hint that the selection can be resized by dragging from
                                 inside it. Formula refs get matching corners in their
                                 (shared-palette) color. */}
-                            {selRect && !editingCell && ci === selRect.minCol && ri === selRect.minRow && (
-                              <div className="selection-handle handle-tl" />
-                            )}
-                            {selRect && !editingCell && !showAutofillHandle && ci === selRect.maxCol && ri === selRect.maxRow && (
-                              <div className="selection-handle handle-br" />
-                            )}
-                            {refInfo && refInfo.top && refInfo.left && (
-                              <div className="selection-handle handle-tl" style={{ background: refInfo.color }} />
-                            )}
-                            {refInfo && refInfo.bottom && refInfo.right && (
-                              <div className="selection-handle handle-br" style={{ background: refInfo.color }} />
-                            )}
-                            {peers && (
-                              <div className="datagrid-peer-tip" style={{ background: peers.color }}>
-                                {peerDisplayName(peers.peerId, peers.userGroupId)}
-                              </div>
-                            )}
-                          </td>
-                        );
-                      })}
-                    </tr>
-                    </>
-                  );
-                })}
-                      {endRow < totalRows && (
-                        <tr style={{ height: (rowOffsets[totalRows] - rowOffsets[endRow]) + 'px' }}>
-                          <td colSpan={visibleColIds.length + 1} />
-                        </tr>
-                      )}
-                    </>
-                  );
-                })()}
-              </tbody>
-            </table>
+                                                {selRect && !editingCell && ci === selRect.minCol && ri === selRect.minRow && (
+                                                  <div className="selection-handle handle-tl" />
+                                                )}
+                                                {selRect && !editingCell && !showAutofillHandle && ci === selRect.maxCol && ri === selRect.maxRow && (
+                                                  <div className="selection-handle handle-br" />
+                                                )}
+                                                {refInfo && refInfo.top && refInfo.left && (
+                                                  <div className="selection-handle handle-tl" style={{ background: refInfo.color }} />
+                                                )}
+                                                {refInfo && refInfo.bottom && refInfo.right && (
+                                                  <div className="selection-handle handle-br" style={{ background: refInfo.color }} />
+                                                )}
+                                                {peers && (
+                                                  <div className="datagrid-peer-tip" style={{ background: peers.color }}>
+                                                    {peerDisplayName(peers.peerId, peers.userGroupId)}
+                                                  </div>
+                                                )}
+                                              </td>
+                                            );
+                                          })}
+                                        </tr>
+                                      </>
+                                    );
+                                  })}
+                                  {endRow < totalRows && (
+                                    <tr style={{ height: (rowOffsets[totalRows] - rowOffsets[endRow]) + 'px' }}>
+                                      <td colSpan={visibleColIds.length + 1} />
+                                    </tr>
+                                  )}
+                                </>
+                              );
+                            })()}
+                          </tbody>
+                        </table>
+                      </div>
+                    </ContextMenuTrigger>
+                    <CommandContextMenuContent
+                      entries={
+                        contextMenu?.type === 'cell' ? commands.cellCtx
+                          : contextMenu?.type === 'row' ? commands.rowCtx
+                            : contextMenu?.type === 'col' ? commands.colCtx
+                              : []
+                      }
+                    />
+                  </ContextMenu>
+
+                  {!focusMode && (
+                    <SheetTabsBar
+                      sheets={sheetOrder}
+                      diffSheets={diffSheets}
+                      currentSheetId={effectiveSheetId ?? ''}
+                      readOnly={!canEdit}
+                      onSelect={handleSelectSheet}
+                      onAdd={handleAddSheet}
+                      onOpenList={() => setSheetListOpen(true)}
+                      onOpenOptions={() => setSheetOptionsOpen(true)}
+                    />
+                  )}
+                </div>
+              </>
+            )}
+
+            {!(columnDefs.length > 0 && doc2) && (
+              <GridPlaceholder
+                state={gridState}
+                onAddSheet={canEdit ? handleAddSheet : undefined}
+              />
+            )}
+
           </div>
-          </ContextMenuTrigger>
-          <CommandContextMenuContent
-            entries={
-              contextMenu?.type === 'cell' ? commands.cellCtx
-              : contextMenu?.type === 'row' ? commands.rowCtx
-              : contextMenu?.type === 'col' ? commands.colCtx
-              : []
-            }
-          />
-          </ContextMenu>
 
-          {!focusMode && (
-            <SheetTabsBar
-              sheets={sheetOrder}
-              diffSheets={diffSheets}
-              currentSheetId={effectiveSheetId ?? ''}
-              readOnly={!canEdit}
-              onSelect={handleSelectSheet}
-              onAdd={handleAddSheet}
-              onOpenList={() => setSheetListOpen(true)}
-              onOpenOptions={() => setSheetOptionsOpen(true)}
-            />
-          )}
-          </div>
-        </>
-      )}
+        </div>
 
-      {!(columnDefs.length > 0 && doc2) && (
-        <GridPlaceholder
-          state={gridState}
-          onViewHistory={history.active ? undefined : history.toggleHistory}
-          onAddSheet={canEdit ? handleAddSheet : undefined}
-        />
-      )}
-
-      </div>
-
-      </div>
-
-      {/* Monte Carlo stats for the selected cell — a strip at the bottom of the
+        {/* Monte Carlo stats for the selected cell — a strip at the bottom of the
           page, directly above the formula editor. Deliberately not gated on
           focusMode: in overview mode it sits flush at the page bottom instead. */}
-      {(() => {
-        if (!mcResults || !selectedCell) return null;
-        const cellKey = `${effectiveSheetId}:${visibleRowIds[selectedCell[1]]}:${visibleColIds[selectedCell[0]]}`;
-        const stats = mcResults.cells.get(cellKey);
-        if (!stats) return null;
-        return <DistributionPanel stats={stats} isSource={mcResults.sources.has(cellKey)} />;
-      })()}
+        {(() => {
+          if (!mcResults || !selectedCell) return null;
+          const cellKey = `${effectiveSheetId}:${visibleRowIds[selectedCell[1]]}:${visibleColIds[selectedCell[0]]}`;
+          const stats = mcResults.cells.get(cellKey);
+          if (!stats) return null;
+          return <DistributionPanel stats={stats} isSource={mcResults.sources.has(cellKey)} />;
+        })()}
 
-      {/* Focus-mode bottom bar: the (single) cell editor + quick actions.
+        {/* Focus-mode bottom bar: the (single) cell editor + quick actions.
           Mounted only while a cell is selected so CodeMirror never loads at
           page-load time (avoids the OOM crash — see FormulaEditor). */}
-      {focusMode && columnDefs.length > 0 && doc2 && (
-        <BottomEditorBar
-          value={editingCell ? editValue : formulaBarValue}
-          onInput={setEditValue}
-          onEditorFocus={() => {
-            if (!canEditRef.current) return;
-            if (!editingCell && selectedCell) {
-              editFromBarRef.current = true;
-              startEditing(selectedCell[0], selectedCell[1]);
+        {focusMode && columnDefs.length > 0 && doc2 && (
+          <BottomEditorBar
+            value={editingCell ? editValue : formulaBarValue}
+            onInput={setEditValue}
+            onEditorFocus={() => {
+              if (!canEditRef.current) return;
+              if (!editingCell && selectedCell) {
+                editFromBarRef.current = true;
+                startEditing(selectedCell[0], selectedCell[1]);
+              }
+            }}
+            onCommit={() => {
+              const cell = editingCell;
+              if (!commitEdit({ keepOnRefuse: true })) return;
+              if (cell) {
+                const nextRow = Math.min(cell[1] + 1, visibleRowIds.length - 1);
+                selectCell(cell[0], nextRow);
+              }
+              tableRef.current?.focus();
+            }}
+            onCancel={() => {
+              cancelEdit();
+              tableRef.current?.focus();
+            }}
+            onTab={() => {
+              const cell = editingCell;
+              if (!commitEdit({ keepOnRefuse: true })) return;
+              if (cell) {
+                const nextCol = Math.min(cell[0] + 1, visibleColIds.length - 1);
+                selectCell(nextCol, cell[1]);
+              }
+              tableRef.current?.focus();
+            }}
+            onBlur={() => {
+              setTimeout(() => {
+                const ae = document.activeElement;
+                if (ae?.closest('.bottom-editor-bar')) return;
+                commitEdit();
+              }, 0);
+            }}
+            onHighlightsChange={setFormulaRefHighlights}
+            functionNames={formulaNames}
+            readOnly={!canEdit}
+            apiRef={formulaApiRef}
+            previewValue={editorPreviewValue}
+            resolveCommand={commands.resolveById}
+            onOpenColor={canEdit ? setColorTarget : undefined}
+            currentFormat={currentCellFormat}
+            onInsertFormula={() => setFormulaInsertOpen(true)}
+            aggregates={aggregateChips}
+            multiSelect={isMultiSelect && !editingCell}
+          />
+        )}
+        <GridSheets
+          docId={docId}
+          dropdown={{
+            ui: dropdownUi,
+            setUi: setDropdownUi,
+            lists: validationListsRef.current,
+            pickCurrent: dropdownUi?.kind === 'pick'
+              ? getDisplayValue(
+                computedValuesRef.current,
+                currentSheet?.cells[`${visibleRowIds[dropdownUi.row]}:${visibleColIds[dropdownUi.col]}`]?.value || '',
+                effectiveSheetId ?? '', visibleRowIds[dropdownUi.row], visibleColIds[dropdownUi.col])
+              : '',
+            onPick: (col, row, value) => { commitCellValue(col, row, value); },
+            onAdd: openNewDropdown,
+            sheetName: sheetNameLookup,
+            sheetIdLookup,
+            sheetLines: sheetRowColLookup,
+          }}
+          mutate={mutate}
+          commands={commands}
+          commandCtxRef={commandCtxRef}
+          canEdit={canEdit}
+          canEditRef={canEditRef}
+          currentSheet={currentSheet}
+          currentSheetId={currentSheetId}
+          effectiveSheetId={effectiveSheetId}
+          meta={meta}
+          sheetOrder={sheetOrder}
+          visibleSheetIds={visibleSheetIds}
+          sortedRowIds={sortedRowIds}
+          sortedColIds={sortedColIds}
+          visibleRowIds={visibleRowIds}
+          visibleColIds={visibleColIds}
+          selectedCell={selectedCell}
+          selectionRange={selectionRange}
+          currentCellFormat={currentCellFormat}
+          frozenRowCount={frozenRowCount}
+          frozenColCount={frozenColCount}
+          resizeKind={resizeKind}
+          resizeTargetIds={resizeTargetIds}
+          resizeCurrentSize={resizeCurrentSize}
+          formulaNames={formulaNames}
+          headerMenu={headerMenu}
+          condFormatOpen={condFormatOpen}
+          sheetListOpen={sheetListOpen}
+          sheetOptionsOpen={sheetOptionsOpen}
+          formatSheetOpen={formatSheetOpen}
+          numFmtOpen={numFmtOpen}
+          fontFamilyOpen={fontFamilyOpen}
+          colorTarget={colorTarget}
+          formulaInsertOpen={formulaInsertOpen}
+          onOpenChangeCondFormat={setCondFormatOpen}
+          onOpenChangeSheetList={setSheetListOpen}
+          onOpenChangeSheetOptions={setSheetOptionsOpen}
+          onOpenChangeFormat={setFormatSheetOpen}
+          onOpenChangeNumFmt={setNumFmtOpen}
+          onOpenChangeFontFamily={setFontFamilyOpen}
+          onOpenChangeColor={setColorTarget}
+          onOpenChangeFormulaInsert={setFormulaInsertOpen}
+          onHeaderMenuChange={setHeaderMenu}
+          onResizeKindChange={setResizeKind}
+          onContextMenuClose={() => setContextMenu(null)}
+          onPickSheet={(id) => {
+            const s = sheetOrder.find(sh => sh.id === id);
+            if (s?.hidden) {
+              if (!canEditRef.current) return;
+              handleUnhideSheet(id);
             }
+            handleSelectSheet(id);
           }}
-          onCommit={() => {
-            const cell = editingCell;
-            if (!commitEdit({ keepOnRefuse: true })) return;
-            if (cell) {
-              const nextRow = Math.min(cell[1] + 1, visibleRowIds.length - 1);
-              selectCell(cell[0], nextRow);
-            }
-            tableRef.current?.focus();
-          }}
-          onCancel={() => {
-            cancelEdit();
-            tableRef.current?.focus();
-          }}
-          onTab={() => {
-            const cell = editingCell;
-            if (!commitEdit({ keepOnRefuse: true })) return;
-            if (cell) {
-              const nextCol = Math.min(cell[0] + 1, visibleColIds.length - 1);
-              selectCell(nextCol, cell[1]);
-            }
-            tableRef.current?.focus();
-          }}
-          onBlur={() => {
-            setTimeout(() => {
-              const ae = document.activeElement;
-              if (ae?.closest('.bottom-editor-bar')) return;
-              commitEdit();
-            }, 0);
-          }}
-          onHighlightsChange={setFormulaRefHighlights}
-          functionNames={formulaNames}
-          readOnly={!canEdit}
-          apiRef={formulaApiRef}
-          previewValue={editorPreviewValue}
-          resolveCommand={commands.resolveById}
-          onOpenColor={canEdit ? setColorTarget : undefined}
-          currentFormat={currentCellFormat}
-          onInsertFormula={() => setFormulaInsertOpen(true)}
-          aggregates={aggregateChips}
-          multiSelect={isMultiSelect && !editingCell}
+          onUnhideSheet={handleUnhideSheet}
+          onRenameSheet={handleRenameSheet}
+          onMoveSheet={handleMoveSheet}
+          onHideSheet={handleHideSheet}
+          onDeleteSheet={handleDeleteSheet}
+          onInsertFunction={insertFunction}
         />
-      )}
-      <GridSheets
-        docId={docId}
-        dropdown={{
-          ui: dropdownUi,
-          setUi: setDropdownUi,
-          lists: validationListsRef.current,
-          pickCurrent: dropdownUi?.kind === 'pick'
-            ? getDisplayValue(
-              computedValuesRef.current,
-              currentSheet?.cells[`${visibleRowIds[dropdownUi.row]}:${visibleColIds[dropdownUi.col]}`]?.value || '',
-              effectiveSheetId ?? '', visibleRowIds[dropdownUi.row], visibleColIds[dropdownUi.col])
-            : '',
-          onPick: (col, row, value) => { commitCellValue(col, row, value); },
-          onAdd: openNewDropdown,
-          sheetName: sheetNameLookup,
-          sheetIdLookup,
-          sheetLines: sheetRowColLookup,
-        }}
-        mutate={mutate}
-        commands={commands}
-        commandCtxRef={commandCtxRef}
-        canEdit={canEdit}
-        canEditRef={canEditRef}
-        currentSheet={currentSheet}
-        currentSheetId={currentSheetId}
-        effectiveSheetId={effectiveSheetId}
-        meta={meta}
-        sheetOrder={sheetOrder}
-        visibleSheetIds={visibleSheetIds}
-        sortedRowIds={sortedRowIds}
-        sortedColIds={sortedColIds}
-        visibleRowIds={visibleRowIds}
-        visibleColIds={visibleColIds}
-        selectedCell={selectedCell}
-        selectionRange={selectionRange}
-        currentCellFormat={currentCellFormat}
-        frozenRowCount={frozenRowCount}
-        frozenColCount={frozenColCount}
-        resizeKind={resizeKind}
-        resizeTargetIds={resizeTargetIds}
-        resizeCurrentSize={resizeCurrentSize}
-        formulaNames={formulaNames}
-        headerMenu={headerMenu}
-        condFormatOpen={condFormatOpen}
-        sheetListOpen={sheetListOpen}
-        sheetOptionsOpen={sheetOptionsOpen}
-        formatSheetOpen={formatSheetOpen}
-        numFmtOpen={numFmtOpen}
-        fontFamilyOpen={fontFamilyOpen}
-        colorTarget={colorTarget}
-        formulaInsertOpen={formulaInsertOpen}
-        onOpenChangeCondFormat={setCondFormatOpen}
-        onOpenChangeSheetList={setSheetListOpen}
-        onOpenChangeSheetOptions={setSheetOptionsOpen}
-        onOpenChangeFormat={setFormatSheetOpen}
-        onOpenChangeNumFmt={setNumFmtOpen}
-        onOpenChangeFontFamily={setFontFamilyOpen}
-        onOpenChangeColor={setColorTarget}
-        onOpenChangeFormulaInsert={setFormulaInsertOpen}
-        onHeaderMenuChange={setHeaderMenu}
-        onResizeKindChange={setResizeKind}
-        onContextMenuClose={() => setContextMenu(null)}
-        onPickSheet={(id) => {
-          const s = sheetOrder.find(sh => sh.id === id);
-          if (s?.hidden) {
-            if (!canEditRef.current) return;
-            handleUnhideSheet(id);
-          }
-          handleSelectSheet(id);
-        }}
-        onUnhideSheet={handleUnhideSheet}
-        onRenameSheet={handleRenameSheet}
-        onMoveSheet={handleMoveSheet}
-        onHideSheet={handleHideSheet}
-        onDeleteSheet={handleDeleteSheet}
-        onInsertFunction={insertFunction}
-      />
-    </div>
+      </div>
     </DocLoader>
   );
 }
