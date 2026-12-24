@@ -18,30 +18,7 @@
 const { Repo } = require('@automerge/automerge-repo');
 const { MessageChannelNetworkAdapter } = require('@automerge/automerge-repo-network-messagechannel');
 
-type StorageKey = string[];
-
-function inMemoryStorage() {
-  const store = new Map<string, Uint8Array>();
-  const key = (k: StorageKey) => k.join('\x00');
-  return {
-    store,
-    async load(k: StorageKey) { return store.get(key(k)); },
-    async save(k: StorageKey, data: Uint8Array) { store.set(key(k), data); },
-    async remove(k: StorageKey) { store.delete(key(k)); },
-    async loadRange(prefix: StorageKey) {
-      const p = prefix.join('\x00');
-      const out: { key: StorageKey; data: Uint8Array }[] = [];
-      for (const [k, v] of store) {
-        if (k === p || k.startsWith(p + '\x00')) out.push({ key: k.split('\x00'), data: v });
-      }
-      return out;
-    },
-    async removeRange(prefix: StorageKey) {
-      const p = prefix.join('\x00');
-      for (const k of store.keys()) if (k === p || k.startsWith(p + '\x00')) store.delete(k);
-    },
-  };
-}
+const { makeMemStorage } = require('./support/mem-storage');
 
 function waitFor(fn: () => boolean, timeoutMs = 2000, pollMs = 20): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -69,8 +46,8 @@ describe('home summary sync', () => {
   // edit to its `name` (the homepage title) propagates to that peer.
   it("propagates a remote title change to a peer that has the doc loaded", async () => {
     const ch = new MessageChannel();
-    const alice = makeRepo(inMemoryStorage(), [new MessageChannelNetworkAdapter(ch.port1)], 'alice');
-    const bob = makeRepo(inMemoryStorage(), [new MessageChannelNetworkAdapter(ch.port2)], 'bob');
+    const alice = makeRepo(makeMemStorage(), [new MessageChannelNetworkAdapter(ch.port1)], 'alice');
+    const bob = makeRepo(makeMemStorage(), [new MessageChannelNetworkAdapter(ch.port2)], 'bob');
 
     const aliceHandle = alice.create({ '@type': 'Calendar', name: 'Old title', events: {} });
     const docId = aliceHandle.documentId;
@@ -91,8 +68,8 @@ describe('home summary sync', () => {
   // invisible until Alice opens the doc.
   it("a peer that never finds the doc never observes the title change", async () => {
     const ch = new MessageChannel();
-    const alice = makeRepo(inMemoryStorage(), [new MessageChannelNetworkAdapter(ch.port1)], 'alice2');
-    makeRepo(inMemoryStorage(), [new MessageChannelNetworkAdapter(ch.port2)], 'bob2'); // bob: connected but never find()s
+    const alice = makeRepo(makeMemStorage(), [new MessageChannelNetworkAdapter(ch.port1)], 'alice2');
+    makeRepo(makeMemStorage(), [new MessageChannelNetworkAdapter(ch.port2)], 'bob2'); // bob: connected but never find()s
 
     const aliceHandle = alice.create({ '@type': 'Calendar', name: 'Old title', events: {} });
     aliceHandle.change((d: any) => { d.name = 'New title'; });

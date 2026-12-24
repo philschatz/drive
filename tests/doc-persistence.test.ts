@@ -15,30 +15,7 @@ const { Repo } = require('@automerge/automerge-repo');
 
 // --- Helpers ---
 
-type StorageKey = string[];
-
-function inMemoryStorage() {
-  const store = new Map<string, Uint8Array>();
-  const key = (k: StorageKey) => k.join('\x00');
-  return {
-    store,
-    async load(k: StorageKey) { return store.get(key(k)); },
-    async save(k: StorageKey, data: Uint8Array) { store.set(key(k), data); },
-    async remove(k: StorageKey) { store.delete(key(k)); },
-    async loadRange(prefix: StorageKey) {
-      const p = prefix.join('\x00');
-      const out: { key: StorageKey; data: Uint8Array }[] = [];
-      for (const [k, v] of store) {
-        if (k === p || k.startsWith(p + '\x00')) out.push({ key: k.split('\x00'), data: v });
-      }
-      return out;
-    },
-    async removeRange(prefix: StorageKey) {
-      const p = prefix.join('\x00');
-      for (const k of store.keys()) if (k === p || k.startsWith(p + '\x00')) store.delete(k);
-    },
-  };
-}
+const { makeMemStorage } = require('./support/mem-storage');
 
 const initialDoc = { '@type': 'Calendar', name: 'Test', events: {} };
 
@@ -55,14 +32,14 @@ function makeRepo(storage: any, peerId: string) {
 
 describe('document persistence with internal subduction (subduction.37)', () => {
   it('Repo.create() persists the initial doc', async () => {
-    const repo = makeRepo(inMemoryStorage(), 'test-1');
+    const repo = makeRepo(makeMemStorage(), 'test-1');
     const handle = repo.create(initialDoc);
     await new Promise(r => setTimeout(r, 200));
     expect(await repo.storageSubsystem!.loadDocData(handle.documentId)).not.toBeNull();
   });
 
   it('edits after create are persisted', async () => {
-    const repo = makeRepo(inMemoryStorage(), 'test-2');
+    const repo = makeRepo(makeMemStorage(), 'test-2');
     const handle = repo.create(initialDoc);
     handle.change((d: any) => { d.name = 'Edited'; });
     await new Promise(r => setTimeout(r, 200));
@@ -70,7 +47,7 @@ describe('document persistence with internal subduction (subduction.37)', () => 
   });
 
   it('cross-session: a new Repo over the same storage reloads the saved doc', async () => {
-    const storage = inMemoryStorage();
+    const storage = makeMemStorage();
 
     // Session 1: create + edit
     const repo1 = makeRepo(storage, 'session-1');
