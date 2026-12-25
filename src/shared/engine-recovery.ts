@@ -1,7 +1,7 @@
 /**
  * Recovery mode for DriveEngine (class-expression mixin, OUTERMOST in the chain).
  *
- * When init() finds keyhive state written by an older version (see
+ * When init() finds an earlier storage generation's state on the device (see
  * keyhive-format.ts) it boots neither keyhive nor the repo and sets
  * `resetRequired`. From then on this mixin's `handleMessage` runs before any
  * other layer's and serves exactly two requests — the ones the reset screen
@@ -10,8 +10,8 @@
  * state is never handed to the bridge or the network: nothing below this ever
  * runs.
  *
- *   export-legacy-backup  a snapshot backup read straight from storage
- *   reset-keyhive         remove the old keyhive state (the caller then reloads)
+ *   export-legacy-backup  a snapshot backup read straight from the old storage
+ *   reset-keyhive         leave the old state behind (the caller then reloads)
  *
  * Outside recovery mode the same export still works for a device that has
  * already reset — its pre-upgrade documents are still on disk, listed in the
@@ -71,24 +71,26 @@ export function EngineRecovery<C extends EngineRecoveryCtor>(Base: C):
         docs = record.docs ?? [];
         settings = record.settings;
       }
+      const legacy = this.host.legacyStorage;
+      if (!legacy) throw new Error('Nothing to export: this device has no pre-upgrade documents.');
       // Automerge's own WASM has nothing to do with keyhive; in recovery mode
       // init() never got far enough to load it, so load it here.
       const Automerge = this.Automerge ?? (await import('@automerge/automerge'));
-      const result = await buildLegacyBackup({ storage: this.host.storage, Automerge, docs, settings });
+      const result = await buildLegacyBackup({ storage: legacy, Automerge, docs, settings });
       if (result.unreadable.length) {
         log.warn(`legacy export: ${result.unreadable.length} document(s) could not be read:`, result.unreadable.join(', '));
       }
       return result;
     }
 
-    /** Remove the old-format keyhive state. Only ever valid in recovery mode. */
+    /** Leave the older version's state behind. Only ever valid in recovery mode. */
     async resetKeyhive(): Promise<{ ok: true }> {
       if (!this.resetRequired) {
-        const state = await inspectKeyhiveStorage(this.host.storage);
-        throw new Error(`No reset is needed: this device's keyhive state is not old-format (it is ${state.kind}).`);
+        const state = await inspectKeyhiveStorage(this.host.storage, this.host.legacyStorage);
+        throw new Error(`No reset is needed: this device's saved state is not from an older version (it is ${state.kind}).`);
       }
-      await resetKeyhiveState(this.host.storage, this.host.kv);
-      log.info('keyhive state reset; reload to boot fresh');
+      await resetKeyhiveState(this.host.storage, this.host.legacyStorage, this.host.kv);
+      log.info('device reset; reload to boot fresh');
       return { ok: true };
     }
 

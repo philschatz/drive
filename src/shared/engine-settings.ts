@@ -69,12 +69,12 @@ export function EngineSettings<C extends EngineCtor>(Base: C):
     driveSettingsHandle: any = null;
     protected ensureSettingsInFlight: Promise<any> | null = null;
     protected legacyMerged = false;
-    // A settings-doc handle whose ops haven't synced yet. We subscribe to it ONCE and
-    // adopt when it arrives, rather than re-running loadDriveSettingsHandle on every
-    // keyhive ingest — that per-ingest churn (a serialized kh.getDocument + repo.find +
-    // whenReady) starves the post-device-link keyhive convergence of the user's real
+    // The id of a settings doc that has not arrived yet. It is waited for ONCE and
+    // adopted when it does, rather than re-running loadDriveSettingsHandle on every
+    // keyhive change — that churn (a serialized kh.getDocument + repo.find each
+    // time) starves the post-device-link keyhive convergence of the user's real
     // docs on a large established account, so nothing ever decrypts.
-    protected driveSettingsDeferredHandle: any = null;
+    protected driveSettingsDeferred: string | null = null;
 
     // Settings storage mode. LOCAL (default): the four settings live in a device-local
     // JSON blob stored under KEYS.driveSettings (no sync, no user-group minted). SHARED
@@ -136,7 +136,9 @@ export function EngineSettings<C extends EngineCtor>(Base: C):
       const handle = this.driveSettingsHandle;
       if (!handle) throw new Error('DriveSettings document is not loaded');
       this.assertValidSettingsChange(handle, mutator);
-      handle.change(mutator);
+      // Applied at once; a real document also says when the change is stored.
+      const stored: unknown = handle.change(mutator);
+      if (stored instanceof Promise) this.whenStored(handle.documentId, stored).catch(() => { /* logged */ });
     }
 
     /** Flip LOCAL → SHARED and drop the local facade (backup settings import, and
@@ -146,7 +148,7 @@ export function EngineSettings<C extends EngineCtor>(Base: C):
       this.settingsMode = 'shared';
       this.driveSettingsHandle = null;
       this.driveSettingsDocId = null;
-      this.driveSettingsDeferredHandle = null;
+      this.driveSettingsDeferred = null;
       this.ensureSettingsInFlight = null;
     }
 
@@ -163,7 +165,7 @@ export function EngineSettings<C extends EngineCtor>(Base: C):
       // Already waiting for a known settings doc to sync in — don't re-load it (that is
       // the per-ingest churn that starves post-link convergence). Its 'change' handler
       // adopts it once it arrives.
-      if (this.driveSettingsDeferredHandle) return null;
+      if (this.driveSettingsDeferred) return null;
       if (this.ensureSettingsInFlight) return this.ensureSettingsInFlight;
       this.ensureSettingsInFlight = this.resolveDriveSettingsDoc(opts)
         .catch(err => { log.warn('ensureDriveSettingsDoc failed:', errMsg(err)); return null; })
@@ -283,22 +285,27 @@ export function EngineSettings<C extends EngineCtor>(Base: C):
           await this.khOps!.registerSharingGroup(khDocId);
         } catch { /* best-effort */ }
         this.pinnedDocs.add(docId);
-        const handle = await this.getOrLoadHandle(docId);
-        if (handle.isReady && !handle.isReady()) {
-          await handle.whenReady?.(['ready', 'unavailable']).catch(() => {});
+        let handle: any;
+        try {
+          handle = await this.getOrLoadHandle(docId);
+        } catch (err) {
+          // Not here yet. Wait for it ONCE and adopt it when it arrives — do NOT let
+          // the caller re-run this load on every keyhive change (see driveSettingsDeferred).
+          log.debug(`DriveSettings doc ${docId} is not here yet:`, errMsg(err));
+          this.deferDriveSettingsDoc(docId);
+          return null;
         }
         const doc = handle.doc?.();
         if (doc && doc['@type'] === DRIVE_SETTINGS_TYPE) {
           this.adoptLoadedSettingsHandle(docId, handle);
           return handle;
         }
-        if (doc && doc['@type'] !== DRIVE_SETTINGS_TYPE) {
+        if (doc && doc['@type'] !== undefined) {
           log.warn(`doc ${docId} is not DriveSettings (@type=${doc['@type']}); not adopting`);
           return null;
         }
-        // Not synced yet. Subscribe ONCE and adopt when it arrives — do NOT let the
-        // caller re-run this load on every keyhive ingest (see driveSettingsDeferredHandle).
-        this.deferDriveSettingsHandle(docId, handle);
+        // Here, but its first record is not readable yet.
+        this.deferDriveSettingsDoc(docId);
         return null;
       } catch (err) {
         log.warn(`loadDriveSettingsHandle(${docId}) failed:`, errMsg(err));
@@ -308,7 +315,7 @@ export function EngineSettings<C extends EngineCtor>(Base: C):
 
     /** Commit a loaded settings handle as the active one (clears any deferred wait). */
     private adoptLoadedSettingsHandle(docId: string, handle: any): void {
-      this.driveSettingsDeferredHandle = null;
+      this.driveSettingsDeferred = null;
       this.driveSettingsDocId = docId;
       this.driveSettingsHandle = handle;
       this.subscribeDriveSettings(handle);
@@ -318,29 +325,34 @@ export function EngineSettings<C extends EngineCtor>(Base: C):
     }
 
     /**
-     * Wait for a known-but-not-yet-synced settings doc to arrive by subscribing to its
-     * handle ONCE, instead of re-loading it on every keyhive ingest. The repeated load
-     * (registerSharingGroup → kh.getDocument, plus repo.find/whenReady, all serialized on
-     * the keyhive queue) otherwise contends with — and can indefinitely starve — the
-     * post-device-link sync of the user's real documents on a large account.
+     * Wait for a known-but-not-yet-synced settings doc to arrive — ONCE, with a
+     * wait that is called back when it does, instead of re-loading it on every
+     * keyhive change. The repeated load (registerSharingGroup → kh.getDocument,
+     * plus repo.find, all serialized on the keyhive queue) otherwise contends
+     * with — and can indefinitely starve — the post-device-link sync of the
+     * user's real documents on a large account.
      */
-    private deferDriveSettingsHandle(docId: string, handle: any): void {
-      if (this.driveSettingsDeferredHandle === handle) return;
-      this.driveSettingsDeferredHandle = handle;
+    private deferDriveSettingsDoc(docId: string): void {
+      if (this.driveSettingsDeferred === docId) return;
+      this.driveSettingsDeferred = docId;
       log.warn('DriveSettings pointer set but doc not synced yet; waiting for it (no re-poll)');
-      const onArrive = () => {
-        if (this.driveSettingsDeferredHandle !== handle) { handle.off?.('change', onArrive); handle.off?.('doc', onArrive); return; }
-        let d: any = null;
-        try { d = handle.doc?.(); } catch { /* not ready */ }
-        if (d && d['@type'] === DRIVE_SETTINGS_TYPE) {
-          handle.off?.('change', onArrive);
-          handle.off?.('doc', onArrive);
-          this.adoptLoadedSettingsHandle(docId, handle);
-          void this.mergeLegacyIntoSettings();
-        }
-      };
-      handle.on?.('change', onArrive);
-      handle.on?.('doc', onArrive);
+      void this.getOrLoadHandle(docId, 'unbounded').then((handle) => {
+        const onArrive = () => {
+          if (this.driveSettingsDeferred !== docId) { handle.off?.('change', onArrive); return; }
+          let d: any = null;
+          try { d = handle.doc?.(); } catch { /* deleted meanwhile */ }
+          if (d && d['@type'] === DRIVE_SETTINGS_TYPE) {
+            handle.off?.('change', onArrive);
+            this.adoptLoadedSettingsHandle(docId, handle);
+            void this.mergeLegacyIntoSettings();
+          }
+        };
+        handle.on?.('change', onArrive);
+        onArrive();
+      }).catch((err) => {
+        if (this.driveSettingsDeferred === docId) this.driveSettingsDeferred = null; // the next ensure tries again
+        log.warn(`waiting for the DriveSettings doc ${docId} failed:`, errMsg(err));
+      });
     }
 
     /** One-time merge of any legacy device-local IDB copies into the doc, then delete them. */
@@ -379,12 +391,9 @@ export function EngineSettings<C extends EngineCtor>(Base: C):
     }
 
     private async createDriveSettingsDoc(): Promise<any | null> {
-      if (!this.repo || !this.khOps || !this.setNextDocId) return null;
+      if (!this.repo || !this.khOps) return null;
+      // Resolves once the document's first record is stored.
       const handle = await this.createKeyhiveDocHandle(createDriveSettingsDocJson());
-      const doc = handle.doc();
-      if (this.repo.storageSubsystem && doc) {
-        void this.repo.storageSubsystem.saveDoc(handle.documentId, doc);
-      }
       await this.host.kv.set(KEYS.driveSettings, handle.documentId);
       this.pinnedDocs.add(handle.documentId);
       this.driveSettingsDocId = handle.documentId;
@@ -409,15 +418,14 @@ export function EngineSettings<C extends EngineCtor>(Base: C):
       if (this.driveSettingsDocId !== docId) {
         this.driveSettingsHandle = null;
         this.driveSettingsDocId = null;
-        this.driveSettingsDeferredHandle = null; // drop any stale wait; the new ensure re-subscribes
+        this.driveSettingsDeferred = null; // drop any stale wait; the new ensure re-subscribes
       }
       void this.ensureDriveSettingsDoc();
     }
 
     private subscribeDriveSettings(handle: any): void {
-      const onChange = () => this.refreshFromSettingsDoc();
-      handle.on('change', onChange);
-      if (typeof handle.on === 'function') handle.on('doc', onChange);
+      // Fires for this device's changes and for a peer's alike.
+      handle.on('change', () => this.refreshFromSettingsDoc());
     }
 
     /** Drop all in-memory DriveSettings state (full-backup restore). The next
@@ -426,7 +434,7 @@ export function EngineSettings<C extends EngineCtor>(Base: C):
       this.settingsMode = 'local';
       this.driveSettingsHandle = null;
       this.driveSettingsDocId = null;
-      this.driveSettingsDeferredHandle = null;
+      this.driveSettingsDeferred = null;
       this.ensureSettingsInFlight = null;
       this.ensureLocalInFlight = null;
       this.localSettings = null;
@@ -464,7 +472,6 @@ export function EngineSettings<C extends EngineCtor>(Base: C):
           let handle: any;
           try {
             handle = await this.getOrLoadHandle(amId);
-            if (handle.isReady && !handle.isReady()) await handle.whenReady?.(['ready', 'unavailable']).catch(() => {});
           } catch { continue; }
           const doc = handle?.doc?.();
           if (doc && doc['@type'] === DRIVE_SETTINGS_TYPE) found.push(amId);

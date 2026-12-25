@@ -14,13 +14,16 @@
  *     archived-doc tombstones.
  *   - `kv`       — the app-storage keyval pairs (data:*, data:auth:*, settings:*;
  *     disposable cache:* is excluded).
- *   - `storage`  — the automerge `documents` store chunks, which also covers
- *     keyhive's keyhive-db keys (keyhive writes through the same storage adapter).
+ *   - `storage`  — everything in the storage the engine's backend keeps
+ *     (drive-storage.ts): the device key, keyhive's state, and the documents as
+ *     ciphertext. A full backup made before storage generation 3 holds
+ *     automerge-repo's chunks under array keys instead; it is not restored as
+ *     it is but read for its documents (drive-engine.ts, importFullBackup).
  *
  * JSON-serializable by construction: binary storage chunks (and any stray
  * Uint8Array inside a kv value) are base64-encoded behind a sentinel, so the
  * whole payload round-trips through JSON.parse/JSON.stringify without touching
- * Automerge's binary chunk format.
+ * the stored bytes.
  */
 export type BackupTier = 'docs' | 'settings' | 'full';
 
@@ -48,8 +51,8 @@ export interface BackupKVEntry {
 }
 
 export interface BackupStorageEntry {
-  /** The storage chunk key (array path segments), as automerge-repo uses. */
-  key: string[];
+  /** The storage key: a string from generation 3 on, array path segments before it. */
+  key: string | string[];
   data: Uint8Array;
 }
 
@@ -59,11 +62,12 @@ export interface BackupPayload {
   kind: 'snapshot' | 'full';
   exportedAt: string;
   /**
-   * The keyhive storage generation the exporting device was on
+   * The storage generation the exporting device was on
    * (KEYHIVE_STORAGE_GENERATION in keyhive-format.ts). User-group and document
-   * ids do not survive a keyhive reset, so a snapshot's friends and archive
-   * tombstones only mean something to a device on the same generation. Absent
-   * on every backup written before the field existed — i.e. generation 1.
+   * ids do not survive a reset, so a snapshot's friends and archive tombstones
+   * only mean something to a device on the same generation — and a full
+   * backup's storage can only be put back on the same one. Absent on every
+   * backup written before the field existed — i.e. generation 1.
    */
   keyhive?: number;
   /** Snapshot tier: materialized doc states. */
@@ -72,7 +76,7 @@ export interface BackupPayload {
   settings?: BackupSettings;
   /** Full tier: app-storage keyval pairs (cache:* excluded). */
   kv?: BackupKVEntry[];
-  /** Full tier: automerge documents-store chunks. */
+  /** Full tier: the backend's storage entries. */
   storage?: BackupStorageEntry[];
 }
 

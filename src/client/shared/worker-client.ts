@@ -12,8 +12,7 @@
  * on-the-wire protocol is unchanged.
  */
 import { createLogger } from '../../shared/logger';
-import type { WorkerToMain, ValidationError, MarkerField } from '../../shared/worker-protocol';
-import type { PresenceState, PeerState } from '@automerge/automerge-repo';
+import type { WorkerToMain, ValidationError, MarkerField, PresencePeer } from '../../shared/worker-protocol';
 
 const log = createLogger('main');
 
@@ -32,7 +31,7 @@ type QueryResultCb = (
   richTextFields?: MarkerField[],
 ) => void;
 type QueryErrorCb = (error: string) => void;
-type PresenceCb = (peers: Record<string, PeerState<PresenceState>>) => void;
+type PresenceCb = (peers: Record<string, PresencePeer<any>>) => void;
 type ValidationCb = (errors: ValidationError[]) => void;
 
 interface PendingEntry {

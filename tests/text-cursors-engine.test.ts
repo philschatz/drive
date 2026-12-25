@@ -29,7 +29,8 @@ const SURVIVES = ' the tents';
 /** The same indices, read against the text after the peer's edit. */
 const WRONG_TEXT = 'ay night and set up';
 
-const repo = new Repo({ network: [] });
+// No backend given: documents are kept in memory, and nothing is synced.
+const repo = new Repo();
 afterAll(async () => { await repo.shutdown(); });
 
 /**
@@ -48,7 +49,7 @@ async function peerTypedOver() {
   (engine as any).Automerge = A;
   (engine as any).decodeHeads = decodeHeads;
 
-  const handle = repo.create({ content: BEFORE });
+  const handle = await repo.create({ content: BEFORE });
   const docId = handle.documentId as string;
   (engine as any).getOrCreateEntry(docId, handle);
 
@@ -100,7 +101,7 @@ describe('text-cursors', () => {
 
   it('falls back to the newest document for a version it does not have', async () => {
     const { mint, textBetween } = await peerTypedOver();
-    const elsewhere: string[] = repo.create({ content: 'another document' }).heads();
+    const elsewhere: string[] = (await repo.create({ content: 'another document' })).heads();
     expect(textBetween(await mint(elsewhere))).toBe(WRONG_TEXT);
   });
 
@@ -120,7 +121,7 @@ describe('text-cursors', () => {
     } as any);
     (bare as any).lastViewedHeads = {};
     (bare as any).Automerge = A;
-    const handle = repo.create({ content: BEFORE });
+    const handle = await repo.create({ content: BEFORE });
     (bare as any).getOrCreateEntry(handle.documentId, handle);
 
     await bare.handleMessage({ type: 'text-cursors', id: 1, docId: handle.documentId, path: PATH, positions: [1], heads: shown } as any);

@@ -286,8 +286,11 @@ describe('flushPresenceOutbox (what gets encrypted, and when)', () => {
     // Round 1: both send before either has synced the other's op.
     await sa.flush(STATE);
     await sb.flush({ ...STATE, userGroupId: 'h' });
-    expect(Object.values(await read(b, docId, sa.wire))).toEqual(['<Key not found>', '<Key not found>', '<Key not found>']);
-    expect(Object.values(await read(a, docId, sb.wire))).toEqual(['<Key not found>', '<Key not found>', '<Key not found>']);
+    // (keyhive words it differently for the one ciphertext whose header carries
+    // the operation that started its epoch; it is no more readable for that.)
+    const unreadable = expect.stringMatching(/^<Key not found/);
+    expect(Object.values(await read(b, docId, sa.wire))).toEqual([unreadable, unreadable, unreadable]);
+    expect(Object.values(await read(a, docId, sb.wire))).toEqual([unreadable, unreadable, unreadable]);
 
     // The lockstep retries: both re-send, repeatedly, still without syncing.
     const epochsBefore = [sa.outbox.epoch, sb.outbox.epoch];

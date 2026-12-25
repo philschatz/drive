@@ -1,12 +1,12 @@
 /**
- * WebRTCRelayAdapter — a transport-multiplexing automerge-repo NetworkAdapter.
+ * WebRTCRelayAdapter — a transport-multiplexing NetworkAdapter (net-adapter.ts).
  *
- * This wraps the existing relay WebSocket adapter and is the SINGLE adapter
- * under everything else: the secure channel (secure-channel.ts) wraps it, and
- * the keyhive integration wraps that. So which route a peer's traffic takes is
- * invisible above — to the channel, keyhive and the repo there is one adapter,
- * the same peerIds, and the same `Message`s — and what travels on either route
- * is already sealed for the peer it is addressed to.
+ * This wraps the relay client and is the SINGLE adapter under everything else:
+ * the secure channel (secure-channel.ts) wraps it, and the subduction links
+ * (subduction-links.ts) ride the channel. So which route a peer's traffic takes
+ * is invisible above — to the channel and the links there is one adapter, the
+ * same peerIds, and the same `Message`s — and what travels on either route is
+ * already sealed for the peer it is addressed to.
  *
  * Underneath, for a peer it has been told to (`allowDirect`), it negotiates a
  * direct WebRTC data channel:
@@ -28,17 +28,13 @@
  *   - once a data channel is open, `send()` for that peer routes through it;
  *     otherwise it falls back to the relay. Correctness never depends on the
  *     direct channel — if it never opens, the relay path is exactly today's.
- *
- * Constructed via the `makeWebRTCRelayAdapter` factory so the automerge-repo
- * `NetworkAdapter` base class can be injected (the worker imports automerge-repo
- * dynamically; tests inject a lightweight stand-in).
  */
 
 import { Encoder, decode } from 'cbor-x';
 import { MAX_MESSAGE_BYTES } from './webrtc-chunk';
 import type { WebRTCSignal } from './webrtc-signal';
 import type { BridgeToWorkerMsg, WorkerToBridgeMsg } from './worker-protocol';
-import type { Message, NetworkAdapterInterface, PeerId, PeerMetadata } from './net-adapter';
+import { NetworkAdapter, type Message, type NetworkAdapterInterface, type PeerId, type PeerMetadata } from './net-adapter';
 import { createLogger } from './logger';
 
 const log = createLogger('webrtc');
@@ -68,9 +64,6 @@ export type WebRTCRelayAdapter = NetworkAdapterInterface & {
   handleSignal(peerId: string, signal: WebRTCSignal): void;
 };
 
-/** Minimal shape of the `NetworkAdapter` base class (net-adapter.ts) we extend. */
-type NetworkAdapterBase = new () => NetworkAdapterInterface & { emit: (event: string, payload?: unknown) => void };
-
 /** Whether a value has the shape of a signal: enough to hand it to the bridge. */
 export function isWebRTCSignal(value: unknown): value is WebRTCSignal {
   const kind = (value as any)?.kind;
@@ -78,7 +71,6 @@ export function isWebRTCSignal(value: unknown): value is WebRTCSignal {
 }
 
 export function makeWebRTCRelayAdapter(
-  Base: NetworkAdapterBase,
   inner: NetworkAdapterInterface,
   opts: WebRTCRelayAdapterOptions,
 ): WebRTCRelayAdapter {
@@ -93,7 +85,7 @@ export function makeWebRTCRelayAdapter(
   // Same CBOR settings as the relay so `Message.data` (Uint8Array) round-trips.
   const encoder = new Encoder({ tagUint8Array: false, useRecords: false });
 
-  class WebRTCRelayAdapterImpl extends (Base as NetworkAdapterBase) {
+  class WebRTCRelayAdapterImpl extends NetworkAdapter {
     constructor() {
       super();
       // Re-emit the relay adapter's events so the repo sees one unified stream.

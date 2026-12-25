@@ -1,17 +1,20 @@
 /**
  * Tiered backup: export assembly, snapshot import identity handling, settings
- * seeding/merging, invalid-doc skipping, and full wipe/restore parity.
+ * seeding/merging, invalid-doc skipping, and the staging of a full restore.
  *
  * The harness mirrors tests/drive-settings.test.ts: in-memory kv + storage, a
  * fake DriveSettings handle + Automerge stub, and a stubbed
- * createKeyhiveDocHandle (the real one needs keyhive WASM). The stub mints a
- * fresh user-group on first use when the device has none, standing in for
- * keyhive's ensureUserGroup({create:true}) inside createKeyhiveDoc.
+ * createKeyhiveDocHandle. The stub mints a fresh user-group on first use when
+ * the device has none, standing in for keyhive's ensureUserGroup({create:true})
+ * inside createKeyhiveDoc. What it stands in for is tested on the real stack in
+ * tests/backup-real-engine.test.ts.
  */
 import { DriveEngine } from '../src/shared/drive-engine';
 import { KEYS, CACHE_PREFIX, PEER_LAST_SEEN_KEY } from '../src/shared/storage-keys';
 import { serializeBackup, parseBackup, type BackupPayload } from '../src/shared/backup';
 import { KEYHIVE_STORAGE_GENERATION } from '../src/shared/keyhive-format';
+import { applyPendingRestore } from '../src/shared/full-restore';
+import { makeDriveStorage, makeMemKv } from './support/mem-storage';
 
 const ID = 'A'.repeat(43) + '=';   // valid keyhive user-group id
 const ID2 = 'B'.repeat(43) + '=';
@@ -28,56 +31,25 @@ const Automerge = {
   spans: (d: any, _path: (string | number)[]) => [{ type: 'text', value: d.content ?? '' }],
 };
 
-/** Plain-object handle stub: doc/change/isReady/on, no heads (never "seen"). */
+/** Plain-object handle stub: doc/change/on, no heads (never "seen"). */
 function docHandle(doc: any, docId: string) {
   let state: any = structuredClone(doc);
   return {
     documentId: docId,
     doc: () => structuredClone(state),
     change: (fn: (d: any) => void) => { const c = structuredClone(state); fn(c); state = c; },
-    isReady: () => true,
     on: () => {},
-  };
-}
-
-/** In-memory automerge storage adapter (keys = joined path arrays). */
-function makeStorage() {
-  const store = new Map<string, Uint8Array>();
-  const key = (k: string[]) => k.join('\x00');
-  return {
-    store,
-    async load(k: string[]) { return store.get(key(k)); },
-    async save(k: string[], data: Uint8Array) { store.set(key(k), data); },
-    async remove(k: string[]) { store.delete(key(k)); },
-    async loadRange(prefix: string[]) {
-      if (prefix.length === 0) {
-        return [...store.entries()].map(([k, v]) => ({ key: k.split('\x00'), data: v }));
-      }
-      const p = prefix.join('\x00');
-      const out: { key: string[]; data: Uint8Array }[] = [];
-      for (const [k, v] of store) {
-        if (k === p || k.startsWith(p + '\x00')) out.push({ key: k.split('\x00'), data: v });
-      }
-      return out;
-    },
-    async removeRange(prefix: string[]) {
-      if (prefix.length === 0) { store.clear(); return; }
-      const p = prefix.join('\x00');
-      for (const k of [...store.keys()]) {
-        if (k === p || k.startsWith(p + '\x00')) store.delete(k);
-      }
-    },
   };
 }
 
 type HarnessOpts = { userGroupId?: string | null; sharedSettings?: boolean };
 
 function makeEngine(opts: HarnessOpts = {}) {
-  const kv = new Map<string, any>();
-  const storage = makeStorage();
+  const kvStore = makeMemKv();
+  const kv = kvStore.map as Map<string, any>;
+  const storage = makeDriveStorage();
   const emitted: any[] = [];
   const docHandles = new Map<string, any>();
-  const savedDocs = new Map<string, any>();
   const group: { id: string | null } = { id: opts.userGroupId ?? null };
 
   // Shared-mode settings: a seeded handle the engine resolves directly.
@@ -88,13 +60,7 @@ function makeEngine(opts: HarnessOpts = {}) {
   const engine = new DriveEngine({
     emit: (e: any) => emitted.push(e),
     storage,
-    kv: {
-      get: async (k: string) => kv.get(k) ?? null,
-      set: async (k: string, v: any) => { kv.set(k, structuredClone(v)); },
-      del: async (k: string) => { kv.delete(k); },
-      delPrefix: async (prefix: string) => { for (const k of [...kv.keys()]) if (k.startsWith(prefix)) kv.delete(k); },
-      entries: async () => [...kv.entries()].map(([k, v]) => [k, structuredClone(v)]),
-    },
+    kv: kvStore,
     network: { sendOverlayFrame: () => {} },
   } as any);
 
@@ -110,11 +76,9 @@ function makeEngine(opts: HarnessOpts = {}) {
     (engine as any).driveSettingsDocId = DOC;
   }
   (engine as any).khOps = { getUserGroupId: async () => group.id, getKnownFriends: async () => [] };
+  // Creating the settings document needs a repo and the id mapping to be there.
   (engine as any).amDocIdFromBytes = () => DOC;
-  (engine as any).setNextDocId = () => {};
-  (engine as any).repo = {
-    storageSubsystem: { saveDoc: async (docId: string, doc: any) => { savedDocs.set(docId, structuredClone(doc)); } },
-  };
+  (engine as any).repo = {};
 
   // getOrLoadHandle: export reads the handles seeded for the doc list.
   (engine as any).getOrLoadHandle = async (docId: string) => {
@@ -145,11 +109,11 @@ function makeEngine(opts: HarnessOpts = {}) {
   return {
     engine: engine as any,
     kv,
+    kvStore,
     storage,
     emitted,
     group,
     docHandles,
-    savedDocs,
     settingsState: () => settingsState,
   };
 }
@@ -172,7 +136,7 @@ describe('file format (serialize/parse)', () => {
     const payload: BackupPayload = {
       format: 'drive-backup', version: 1, kind: 'full', exportedAt: 'x',
       kv: [{ key: 'settings:debug', value: true }],
-      storage: [{ key: ['keyhive-db', '/archives/', 'ab'], data: new Uint8Array([1, 2, 250]) }],
+      storage: [{ key: 'keyhive/archive', data: new Uint8Array([1, 2, 250]) }],
     };
     const parsed = parseBackup(serializeBackup(payload));
     expect(parsed.kind).toBe('full');
@@ -244,15 +208,19 @@ describe('exportBackup (tiers)', () => {
     kv.set(KEYS.docIds, [{ id: DOC }]);
     kv.set('settings:debug-enable', true);
     kv.set('cache:query:1', { result: 1 });
-    storage.store.set('d1', new Uint8Array([1, 2, 3]));
-    storage.store.set(['keyhive-db', '/archives/', 'ab'].join('\x00'), new Uint8Array([9]));
+    storage.entries.set('d1', new Uint8Array([1, 2, 3]));
+    storage.entries.set('keyhive/archive', new Uint8Array([9]));
 
     const payload = await engine.exportBackup(['full']);
     expect(payload.kind).toBe('full');
+    expect(payload.keyhive).toBe(KEYHIVE_STORAGE_GENERATION);
     const kvKeys = payload.kv!.map(e => e.key).sort();
     expect(kvKeys).toEqual([KEYS.docIds, 'settings:debug-enable']);
     expect(payload.storage).toHaveLength(2);
-    expect(payload.storage!.find(c => c.key[0] === 'keyhive-db')!.data).toEqual(new Uint8Array([9]));
+    expect(payload.storage!.find(c => c.key === 'keyhive/archive')!.data).toEqual(new Uint8Array([9]));
+    // And it survives the file: a string key and its bytes.
+    const parsed = parseBackup(serializeBackup(payload)) as any;
+    expect(parsed.payload.storage.find((c: any) => c.key === 'd1').data).toEqual(new Uint8Array([1, 2, 3]));
   });
 
   it('full tier leaves out when this device last saw its peers', async () => {
@@ -274,7 +242,7 @@ describe('importBackup (snapshot)', () => {
   ];
 
   it('fresh device: mints a user-group that administers the imported docs', async () => {
-    const { engine, group, kv, savedDocs } = makeEngine(); // no group yet
+    const { engine, group, kv, docHandles } = makeEngine(); // no group yet
     const result = await engine.importBackup(snapshot({ docs: taskDocs }));
     expect(result.imported).toBe(1);
     expect(result.reload).toBe(true);
@@ -282,7 +250,7 @@ describe('importBackup (snapshot)', () => {
     const list = kv.get(KEYS.docIds);
     expect(list).toHaveLength(1);
     expect(list[0]).toMatchObject({ type: 'TaskList', name: 'Chores' });
-    expect(savedDocs.size).toBe(1); // each recreated doc is saved to storage
+    expect(docHandles.get(list[0].id).doc()).toEqual({ '@type': 'TaskList', name: 'Chores', tasks: {} });
   });
 
   it('device with a group: reuses the existing identity', async () => {
@@ -307,7 +275,7 @@ describe('importBackup (snapshot)', () => {
   });
 
   it('recreates a doc from its lossless binary, preferring it over doc', async () => {
-    const { engine, savedDocs } = makeEngine({ userGroupId: ID });
+    const { engine, docHandles } = makeEngine({ userGroupId: ID });
     const result = await engine.importBackup(snapshot({
       docs: [
         {
@@ -319,12 +287,12 @@ describe('importBackup (snapshot)', () => {
       ],
     }));
     expect(result.imported).toBe(1);
-    const saved = [...savedDocs.values()][0];
+    const saved = [...docHandles.values()][0].doc();
     expect(saved.name).toBe('FromBin');
   });
 
   it('restores a Sentences doc from its binary with content intact', async () => {
-    const { engine, savedDocs } = makeEngine({ userGroupId: ID });
+    const { engine, docHandles } = makeEngine({ userGroupId: ID });
     const result = await engine.importBackup(snapshot({
       docs: [
         {
@@ -335,7 +303,7 @@ describe('importBackup (snapshot)', () => {
       ],
     }));
     expect(result.imported).toBe(1);
-    const saved = [...savedDocs.values()][0];
+    const saved = [...docHandles.values()][0].doc();
     expect(saved['@type']).toBe('Sentences');
     expect(saved.content).toBe('rich text');
   });
@@ -443,25 +411,48 @@ describe('a snapshot from another keyhive generation', () => {
   });
 });
 
-describe('full restore (wipe & rewrite)', () => {
-  it('replaces storage + kv wholesale, clears cache and in-memory state', async () => {
+describe('full restore (staged, applied at the next boot)', () => {
+  // The backend owns the storage while the engine runs, so a full restore is
+  // put beside the live data and applied by the boot after the reload
+  // (src/shared/full-restore.ts; the real boot is in backup-real-engine.test.ts).
+  const exported = async () => {
     const source = makeEngine({ sharedSettings: true });
     source.kv.set(KEYS.docIds, [{ id: DOC, type: 'TaskList', name: 'Chores' }]);
     source.kv.set('settings:debug-enable', true);
     source.kv.set('cache:stale', 1);
-    source.storage.store.set('a-chunk', new Uint8Array([7, 8]));
-    source.storage.store.set(['keyhive-db', '/archives/', 'zz'].join('\x00'), new Uint8Array([1]));
-
+    source.storage.entries.set('a-chunk', new Uint8Array([7, 8]));
+    source.storage.entries.set('keyhive/archive', new Uint8Array([1]));
     const payload = await source.engine.exportBackup(['full']);
     payload.kv!.push({ key: PEER_LAST_SEEN_KEY, value: { [ID]: 1_700_000_000_000 } });
+    // Through the file, as a restore gets it.
+    return (parseBackup(serializeBackup(payload)) as any).payload as BackupPayload;
+  };
 
-    // A fresh device that already has its own (to-be-wiped) data:
+  /** A device that already has its own data, which the restore is to replace. */
+  const device = () => {
     const target = makeEngine();
     target.kv.set('data:existing', 'should be wiped');
-    target.storage.store.set('old-chunk', new Uint8Array([9]));
+    target.storage.entries.set('old-chunk', new Uint8Array([9]));
+    return target;
+  };
 
-    const result = await target.engine.importBackup(payload);
+  it('changes nothing the running engine is using', async () => {
+    const target = device();
+    const result = await target.engine.importBackup(await exported());
     expect(result).toEqual({ imported: 0, skipped: [], reload: true, skippedFriends: 0 });
+
+    expect(target.kv.get('data:existing')).toBe('should be wiped');
+    expect(target.kv.has(KEYS.docIds)).toBe(false);
+    expect(target.storage.entries.get('old-chunk')).toEqual(new Uint8Array([9]));
+    expect(target.storage.entries.has('a-chunk')).toBe(false);
+    expect(target.storage.entries.has('keyhive/archive')).toBe(false);
+  });
+
+  it('replaces storage and kv wholesale at the next boot', async () => {
+    const target = device();
+    await target.engine.importBackup(await exported());
+
+    expect(await applyPendingRestore(target.storage, target.kvStore as any)).toBe(true);
 
     expect(target.kv.get(KEYS.docIds)).toEqual([{ id: DOC, type: 'TaskList', name: 'Chores' }]);
     expect(target.kv.get('settings:debug-enable')).toBe(true);
@@ -469,13 +460,27 @@ describe('full restore (wipe & rewrite)', () => {
     expect(target.kv.has('data:existing')).toBe(false);
     // Nor does a restore bring in last-seen times, even from a file that names them.
     expect(target.kv.has(PEER_LAST_SEEN_KEY)).toBe(false);
-    expect(target.storage.store.get('a-chunk')).toEqual(new Uint8Array([7, 8]));
-    expect(target.storage.store.get(['keyhive-db', '/archives/', 'zz'].join('\x00'))).toEqual(new Uint8Array([1]));
-    expect(target.storage.store.has('old-chunk')).toBe(false);
+    expect(target.storage.keys()).toEqual(['a-chunk', 'keyhive/archive']);
+    expect(target.storage.entries.get('a-chunk')).toEqual(new Uint8Array([7, 8]));
+    expect(target.storage.entries.get('keyhive/archive')).toEqual(new Uint8Array([1]));
 
-    // In-memory engine state is dropped so nothing stale survives the reload.
-    expect(target.engine.docRegistry.size).toBe(0);
-    expect(target.engine.settingsSurface.settingsMode).toBe('local');
-    expect(target.engine.settingsSurface.driveSettingsHandle).toBeNull();
+    // Once only.
+    expect(await applyPendingRestore(target.storage, target.kvStore as any)).toBe(false);
+  });
+
+  it('a backup taken while a restore is waiting does not carry the waiting one', async () => {
+    const target = device();
+    await target.engine.importBackup(await exported());
+    const again = await target.engine.exportBackup(['full']);
+    expect(again.storage!.map((c: any) => c.key)).toEqual(['old-chunk']);
+  });
+
+  it('ignores storage entries that are not a key and bytes', async () => {
+    const target = device();
+    const payload = await exported();
+    (payload.storage as any[]).push({ key: ['an', 'array'], data: new Uint8Array([1]) }, { key: 'no-bytes' }, null);
+    await target.engine.importBackup(payload);
+    await applyPendingRestore(target.storage, target.kvStore as any);
+    expect(target.storage.keys()).toEqual(['a-chunk', 'keyhive/archive']);
   });
 });

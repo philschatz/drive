@@ -61,7 +61,9 @@ import { makeSecureChannelAdapter, type SecureChannelControl, type SecureChannel
 import { startSubductionLinks, type SubductionLinks, type LinkTimings } from './subduction-links';
 import type { NetworkAdapterInterface } from './net-adapter';
 import { batchIncomingRecords, type RecordBatchTimings } from './record-batching';
-import type { DriveStorageAdapter } from './drive-storage';
+import { DEVICE_KEY_STORAGE_KEY, type DriveStorageAdapter } from './drive-storage';
+import type { LegacyStorage } from './legacy-storage';
+import { ensureKeyhiveStorageUsable } from './keyhive-format';
 import { createLogger } from './logger';
 
 const log = createLogger('keyhive');
@@ -98,6 +100,13 @@ export interface CreateKeyhiveRepoOptions {
    * (as ciphertext). The backend owns it from here on and closes it.
    */
   storage: DriveStorageAdapter;
+  /**
+   * What an earlier build left on this device, if the host can hold any
+   * (legacy-storage.ts). Only looked at while `storage` is still empty: old
+   * state there means the device must be reset first, and this throws
+   * `KeyhiveResetRequiredError` before anything is started (keyhive-format.ts).
+   */
+  legacyStorage?: LegacyStorage;
   /** The relay adapter (already wrapped for WebRTC where there is one). A
    * local-only caller passes one that never connects. */
   networkAdapter: NetworkAdapterInterface;
@@ -206,8 +215,30 @@ export interface KeyhiveRepo {
    * Resolves to the handle once that record is stored.
    */
   createDocument: (initialValue?: unknown) => Promise<any>;
+  /**
+   * Create a document from an `Automerge.save()` binary, history included,
+   * under a new id — co-rooted like any other. Only a binary whose changes are
+   * all signed can be taken this way: a document here is attested, and this
+   * rejects for one saved by a build from before that (its content has to be
+   * copied into a new document instead).
+   */
+  importDocument: (binary: Uint8Array) => Promise<any>;
+  /**
+   * The handle of a document, once it is readable here. Unlike `repo.find`,
+   * "nothing has it right now" is not an answer: this goes on waiting — for the
+   * peer that has it to be linked, or for the key that opens it to arrive —
+   * until `signal` aborts. Rejects when the document was deleted here or its
+   * storage failed.
+   */
+  openDocument: (docId: string, signal?: AbortSignal) => Promise<any>;
   /** Start a full keyhive sync round with every linked peer now. */
   syncKeyhive: () => void;
+  /**
+   * Resolves once everything accepted so far is on disk: keyhive's events, and
+   * the records of `docIds` (of every open document when omitted). Rejects if
+   * something could not be stored, or is still waiting for a key to be encrypted under.
+   */
+  flush: (docIds?: string[]) => Promise<void>;
   /** Records of an open document received but not yet readable (their key has not arrived). */
   pendingCount: (docId: string) => number;
   /** The secure channel to peer devices: its state, and the reset a reopened relay socket needs. */
@@ -237,7 +268,6 @@ export interface KeyhiveRepo {
   close: () => Promise<void>;
 }
 
-const SIGNING_KEY = 'keyhive/signing-key';
 /** PKCS#8 for an Ed25519 private key is this prefix followed by the 32-byte seed (RFC 8410). */
 const PKCS8_ED25519_PREFIX = [0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20];
 
@@ -251,13 +281,13 @@ const bytesToHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16
  * they start before the backend exists.
  */
 async function loadOrCreateDeviceSeed(storage: DriveStorageAdapter): Promise<Uint8Array> {
-  const [stored] = await storage.loadMany([SIGNING_KEY]);
+  const [stored] = await storage.loadMany([DEVICE_KEY_STORAGE_KEY]);
   if (stored) {
     if (stored.byteLength !== 32) throw new TypeError('The stored device key is not 32 bytes');
     return stored;
   }
   const seed = crypto.getRandomValues(new Uint8Array(32));
-  await storage.saveBatch([[SIGNING_KEY, seed]]);
+  await storage.saveBatch([[DEVICE_KEY_STORAGE_KEY, seed]]);
   return seed;
 }
 
@@ -359,6 +389,8 @@ const NOT_A_MEMBER: SyncRule = Object.freeze({ access: false });
 const MEMBER: SyncRule = Object.freeze({ access: true, announce: true });
 
 export async function createKeyhiveRepo(opts: CreateKeyhiveRepoOptions): Promise<KeyhiveRepo> {
+  // First of all, and before a byte is written: is this storage ours to start in?
+  await ensureKeyhiveStorageUsable(opts.storage, opts.legacyStorage);
   const { repo: repoModule, bridge, keyhive: KH, Automerge } = await (opts.loadModules ?? loadStackModules)();
   const { Repo, Presence, documentIdToBinary, binaryToDocumentId } = repoModule;
   bridge.initKeyhiveWasm();
@@ -642,16 +674,46 @@ export async function createKeyhiveRepo(opts: CreateKeyhiveRepoOptions): Promise
 
   // One document at a time: the co-root is handed over through `coparents`.
   let creating: Promise<unknown> = Promise.resolve();
-  const createDocument = (initialValue?: unknown): Promise<any> => {
+  const coRooted = (make: () => Promise<any>): Promise<any> => {
     const created = creating.then(async () => {
       coparents = await khOps.newDocumentCoparents();
-      const handle = initialValue === undefined ? await repo.create() : await repo.create(initialValue);
+      const handle = await make();
       await khOps.adoptDocument(docIdBytes(handle.documentId));
       return handle;
     });
     creating = created.catch(() => {});
     return created;
   };
+  const createDocument = (initialValue?: unknown): Promise<any> =>
+    coRooted(() => (initialValue === undefined ? repo.create() : repo.create(initialValue)));
+  const importDocument = (binary: Uint8Array): Promise<any> => coRooted(() => repo.import(binary));
+
+  const openDocument = (docId: string, signal?: AbortSignal): Promise<any> => new Promise((resolve, reject) => {
+    if (signal?.aborted) { reject(signal.reason); return; }
+    // `repo.query` opens the document and keeps it open: a record that arrives
+    // later moves it from `unavailable` to `ready` without being asked again.
+    const query = repo.query(docId);
+    let stop: (() => void) | null = null;
+    let settled = false;
+    const finish = (settle: () => void) => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener('abort', onAbort);
+      stop?.();
+      settle();
+    };
+    const onAbort = () => finish(() => reject(signal!.reason));
+    signal?.addEventListener('abort', onAbort, { once: true });
+    stop = query.subscribe((state: { status: string; handle?: unknown; error?: unknown }) => {
+      if (state.status === 'ready') finish(() => resolve(state.handle));
+      else if (state.status === 'failed') finish(() => reject(state.error));
+      else if (state.status === 'deleted' || state.status === 'unloaded') {
+        finish(() => reject(new Error(`Document ${docId} was ${state.status}`)));
+      }
+    });
+    // `subscribe` reports the current state before it returns.
+    if (settled) stop?.();
+  });
 
   // ── Direct (WebRTC) connections: only with a proven, related device ────────
   //
@@ -730,8 +792,12 @@ export async function createKeyhiveRepo(opts: CreateKeyhiveRepoOptions): Promise
   return {
     repo, khOps, peerId, bridge: KH, Automerge, Presence,
     decodeHeads: (heads: string[]) => repoModule.decodeHeads(heads),
-    amDocIdFromBytes, khDocIdFromAm, createDocument,
+    amDocIdFromBytes, khDocIdFromAm, createDocument, importDocument, openDocument,
     syncKeyhive: () => { if (!closed) backend.syncKeyhive(); },
+    flush: async (docIds?: string[]) => {
+      await local.queue.run(() => local.persist());
+      await repo.flush(docIds);
+    },
     pendingCount: (docId: string) => backend.pendingCount(bytesToHex(docIdBytes(docId))),
     channel: secure.channel, peers, links, relations, discoveryTokens, close,
   };

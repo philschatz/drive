@@ -1,24 +1,26 @@
 /**
- * A snapshot backup built straight from storage — no keyhive, no Repo.
+ * A snapshot backup built straight from an older version's storage — no
+ * keyhive, no Repo.
  *
- * Used when the engine cannot boot keyhive (the stored keyhive state was
- * written by an older version; see keyhive-format.ts), and afterwards to export
- * the pre-upgrade documents a reset left on disk. A document's own chunks are
- * ordinary Automerge data under `[docId, 'snapshot' | 'incremental', hash]`, so
- * reading them needs nothing but Automerge.
+ * Used while the engine cannot boot (the device still holds an earlier storage
+ * generation's state; see keyhive-format.ts), afterwards to export the
+ * pre-upgrade documents a reset left on disk, and for a full backup made on an
+ * earlier generation. Up to generation 2 a document's own chunks were ordinary
+ * Automerge data, in the clear, under `[docId, 'snapshot' | 'incremental',
+ * hash]`, so reading them needs nothing but Automerge. (From generation 3 on a
+ * stored document is ciphertext, and its backup comes from the running engine.)
  *
  * The result is a normal 'snapshot' BackupPayload, importable through the
- * usual restore. It is deliberately NOT tagged with a keyhive generation: the
+ * usual restore. It is deliberately NOT tagged with a storage generation: the
  * friends and archive tombstones it carries are keyed by pre-reset ids, and
  * the import skips those for an untagged payload.
  */
 import type { BackupDocEntry, BackupPayload, BackupSettings } from './backup';
 import { spansToMarkdown } from './rich-text-markdown';
+import type { LegacyStorage } from './legacy-storage';
 
-/** The slice of automerge-repo's StorageAdapter needed to read documents. */
-export interface DocChunkStorage {
-  loadRange(prefix: string[]): Promise<{ key: string[]; data: Uint8Array | undefined }[]>;
-}
+/** The slice of the old storage (legacy-storage.ts) needed to read documents. */
+export type DocChunkStorage = Pick<LegacyStorage, 'loadRange'>;
 
 /**
  * One backup entry for a materialized document: the lossless binary, plus the

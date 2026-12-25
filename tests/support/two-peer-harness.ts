@@ -23,7 +23,7 @@
 import http from 'http';
 import type { AddressInfo } from 'net';
 import { decode } from 'cbor-x';
-import { NetworkAdapter, RelayClientAdapter } from '../../src/shared/net-adapter';
+import { RelayClientAdapter } from '../../src/shared/net-adapter';
 import { WebSocketRelay, createRelayWebSocketServer } from '../../src/relay/relay';
 import { createKeyhiveRepo, type KeyhiveRepo } from '../../src/shared/keyhive-repo';
 import { installOverlayIntercept, makeOverlayFrameSender } from '../../src/shared/relay-overlay';
@@ -35,6 +35,7 @@ import { createWeriftPeerConnection } from '../../src/cli/werift-rtc';
 import type { MemberRole } from '../../src/shared/keyhive-types';
 import { bytesToBase64 } from '../../src/shared/keyhive-ops';
 import { makeDriveStorage, type DriveMemStorage } from './mem-storage';
+import type { LegacyStorage } from '../../src/shared/legacy-storage';
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -175,9 +176,16 @@ export interface StartPeerOptions {
   /**
    * Boot from a profile that was stored earlier — by another process, or by
    * another version of keyhive (tests/support/keyhive-profile.ts): its storage,
-   * the user group its key-value store named, and the linked devices it remembered.
+   * the user group its key-value store named (none: one is created), and the
+   * linked devices it remembered.
    */
-  profile?: { storage: DriveMemStorage; groupId: string; linked?: LinkedDevices };
+  profile?: { storage: DriveMemStorage; groupId?: string; linked?: LinkedDevices };
+  /**
+   * What a build from before this storage generation left on the device
+   * (src/shared/legacy-storage.ts). With old state in it and storage that has
+   * not been started, `startPeer` rejects with `KeyhiveResetRequiredError`.
+   */
+  legacyStorage?: LegacyStorage;
   /**
    * Leave every wait at what the app ships with (keyhive's 2 s sync interval
    * and change debounce, the channel's and links' own retries) instead of the
@@ -207,7 +215,7 @@ export async function startPeer(name: string, relayUrl: string, opts: StartPeerO
   const ws = new RelayClientAdapter(relayUrl, 200);
   const sendOverlayFrame = makeOverlayFrameSender(ws);
   const transports = new Map<string, 'direct' | 'relay'>();
-  const adapter = makeWebRTCRelayAdapter(NetworkAdapter as any, ws as any, {
+  const adapter = makeWebRTCRelayAdapter(ws, {
     relayPeerId: RELAY_PEER_ID,
     onTransportChange: (peerId, transport) => { transports.set(peerId, transport); },
   });
@@ -278,6 +286,7 @@ export async function startPeer(name: string, relayUrl: string, opts: StartPeerO
   const heard = new Map<string, number>();
   kr = await createKeyhiveRepo({
     storage,
+    legacyStorage: opts.legacyStorage,
     networkAdapter: adapter,
     peerIdSuffix: 'drive',
     getUserGroupId: async () => userGroupId,

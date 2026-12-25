@@ -53,8 +53,6 @@ export interface ChangeHelpers {
   immutableString(s: string): unknown;
 }
 
-/** How long `changeDoc` waits for its change to reach storage. */
-const CHANGE_FLUSH_MS = 10_000;
 
 /**
  * The surface the CORE (base class) calls up into this module plus this
@@ -98,10 +96,9 @@ export function EngineWatch<C extends EngineWatchCtor>(Base: C):
 
     /** Read a doc's `@type`/name and last-change time (opening it if needed). */
     async getDocMeta(docId: string): Promise<WatchUpdate> {
+      // Rejects, quickly, for a document that is neither stored here nor offered
+      // by a linked peer (e.g. one never synced, read in the CLI's local-only mode).
       const handle = await this.getOrLoadHandle(docId);
-      // Resolve on 'unavailable' too, so a doc no connected peer has (e.g. every
-      // read in the CLI's local-only mode) reports empty instead of hanging.
-      if (handle.whenReady) { try { await handle.whenReady(['ready', 'unavailable']); } catch { /* keep going */ } }
       const doc = handle.doc();
       const heads: string[] = handle.heads ? handle.heads() : [];
       let lastModified: number | undefined;
@@ -120,12 +117,11 @@ export function EngineWatch<C extends EngineWatchCtor>(Base: C):
     }
 
     /**
-     * A doc as a plain JS object (opens + waits for ready). With no `version`, the
+     * A doc as a plain JS object (opens it if need be). With no `version`, the
      * current view; otherwise the snapshot at that history index (0-based).
      */
     async getDocJson(docId: string, version?: number): Promise<any> {
       const handle = await this.getOrLoadHandle(docId);
-      if (handle.whenReady) { try { await handle.whenReady(['ready', 'unavailable']); } catch { /* keep going */ } }
       const doc = handle.doc();
       if (!doc || version === undefined) return doc ?? null;
       const index = this.historyIndexFor(docId, doc);
@@ -145,7 +141,6 @@ export function EngineWatch<C extends EngineWatchCtor>(Base: C):
       docId: string, fromVersion?: number, toVersion?: number,
     ): Promise<{ from: number; to: number; patches: any[]; beforeHeads: string[]; afterHeads: string[] }> {
       const handle = await this.getOrLoadHandle(docId);
-      if (handle.whenReady) { try { await handle.whenReady(['ready', 'unavailable']); } catch { /* keep going */ } }
       const doc = handle.doc();
       if (!doc) throw new Error('document not ready');
       const index = this.historyIndexFor(docId, doc);
@@ -168,29 +163,15 @@ export function EngineWatch<C extends EngineWatchCtor>(Base: C):
 
     /**
      * One change to a document from inside this process (the CLI's Timeline
-     * feeder), through the same path as the UI's `update-doc`, then flushed:
-     * `Repo.flush` writes both the local copy and the encrypted commit store
-     * peers sync from (the engine's own flushStorage only writes the former).
-     * The flush is bounded; a change not yet flushed still syncs and saves.
+     * feeder), through the same path as the UI's `update-doc`. Resolves once
+     * the change is stored — as an encrypted record, which is also what peers
+     * are sent — and rejects if it could not be. (The wait is bounded: see
+     * `whenStored` in drive-engine.ts.)
      */
     async changeDoc(docId: string, fn: (d: any, helpers: ChangeHelpers) => void): Promise<void> {
       const A = this.Automerge;
       const helpers: ChangeHelpers = { immutableString: (s: string) => new A.ImmutableString(s) };
       await this.applyDocChange(docId, (d: any) => fn(d, helpers));
-      const repo = this.automergeRepo;
-      if (repo?.flush) {
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        try {
-          await Promise.race([
-            repo.flush([docId]),
-            new Promise(resolve => { timer = setTimeout(resolve, CHANGE_FLUSH_MS); }),
-          ]);
-        } catch (err) {
-          log.warn(`changeDoc flush failed ${docId}:`, errMsg(err));
-        } finally {
-          if (timer) clearTimeout(timer);
-        }
-      }
     }
 
     emitWatchUpdate(docId: string): void {

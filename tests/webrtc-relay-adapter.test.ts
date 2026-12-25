@@ -20,12 +20,6 @@ import { RELAY_PEER_ID as RELAY_ID } from '../src/shared/relay-identity';
 
 const cbor = new Encoder({ tagUint8Array: false, useRecords: false });
 
-/** Minimal stand-in for automerge-repo's NetworkAdapter base (just needs emit). */
-class FakeBase extends EventEmitter {
-  peerId?: string;
-  peerMetadata?: unknown;
-}
-
 /** Mock relay adapter: an EventEmitter with spy-able connect/send. */
 function makeInner() {
   const inner = new EventEmitter() as any;
@@ -55,7 +49,7 @@ function build(extra?: { onTransportChange?: (p: string, t: 'direct' | 'relay') 
   const inner = makeInner();
   const port = makePort();
   const signals: any[] = [];
-  const adapter = makeWebRTCRelayAdapter(FakeBase as any, inner, {
+  const adapter = makeWebRTCRelayAdapter(inner, {
     relayPeerId: RELAY_ID,
     onTransportChange: extra?.onTransportChange,
   });

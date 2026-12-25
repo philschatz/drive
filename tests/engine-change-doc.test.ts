@@ -12,7 +12,8 @@ import { DRIVE_SETTINGS_TYPE, createDriveSettingsDocJson } from '../src/shared/s
 
 const { Repo, decodeHeads } = require('@automerge/automerge-repo');
 
-const repo = new Repo({ network: [] });
+// No backend given: documents are kept in memory, and nothing is synced.
+const repo = new Repo();
 afterAll(async () => { await repo.shutdown(); });
 
 function makeEngine() {
@@ -31,7 +32,7 @@ function makeEngine() {
 describe('changeDoc', () => {
   it('makes one change, never touched by the engine registry first, with ImmutableString thumbnails', async () => {
     const { engine } = makeEngine();
-    const handle = repo.create(createTimelineDoc('Life'));
+    const handle = await repo.create(createTimelineDoc('Life'));
     const docId = handle.documentId as string;
     const before = A.getAllChanges(handle.doc()).length;
 
@@ -50,7 +51,7 @@ describe('changeDoc', () => {
   it('pushes to subscribers like a UI change', async () => {
     const { engine, emitted } = makeEngine();
     (engine as any).jqCache.set('.prompts', (d: any) => JSON.parse(JSON.stringify(d.prompts ?? {})));
-    const handle = repo.create(createTimelineDoc('Life'));
+    const handle = await repo.create(createTimelineDoc('Life'));
     const docId = handle.documentId as string;
     (engine as any).getOrCreateEntry(docId, handle);
     await engine.handleMessage({ type: 'subscribe-query', subId: 7, docId, filter: '.prompts' } as any);
@@ -62,7 +63,7 @@ describe('changeDoc', () => {
 
   it('DriveSettings stays enforced: an invalid change is refused, not stored', async () => {
     const { engine } = makeEngine();
-    const handle = repo.create(createDriveSettingsDocJson());
+    const handle = await repo.create(createDriveSettingsDocJson());
     const docId = handle.documentId as string;
     expect(handle.doc()['@type']).toBe(DRIVE_SETTINGS_TYPE);
     await expect(engine.changeDoc(docId, d => { d.friends = 'not a map'; })).rejects.toThrow();

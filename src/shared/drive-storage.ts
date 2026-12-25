@@ -12,8 +12,13 @@
  *   keyhive/events/<sha256>    keyhive events since the archive was saved
  *   keyhive/prekey-secrets     this device's prekey secrets, unencrypted
  *   subduction/…               the documents, as ciphertext
- *   drive/…                    this app's own entries (keyhive-format.ts)
+ *   drive/format               this app's storage generation (keyhive-format.ts)
+ *   drive/restore…             a full backup waiting to be applied (full-restore.ts)
  */
+
+/** Where the device's 32-byte Ed25519 seed is kept — the bridge's own key for it. */
+export const DEVICE_KEY_STORAGE_KEY = 'keyhive/signing-key';
+
 export interface DriveStorageAdapter {
   /** One consistent read, in input order; missing values are `undefined`. */
   loadMany(keys: readonly string[]): Promise<(Uint8Array | undefined)[]>;

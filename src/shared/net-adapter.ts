@@ -36,6 +36,7 @@ export interface NetworkAdapterEvents {
   message: (message: Message) => void;
   /** (The relay client only.) Its socket opened, and `join` has been sent on it. */
   open: () => void;
+  /** (The relay client only.) Its socket closed; it will try again unless `disconnect()` was called. */
   close: () => void;
 }
 
@@ -156,6 +157,7 @@ export class RelayClientAdapter extends NetworkAdapter {
   };
 
   private onClose = (): void => {
+    this.emit('close');
     if (this.remotePeerId) this.emit('peer-disconnected', { peerId: this.remotePeerId });
     if (this.retryInterval > 0 && !this.retryTimer) {
       this.reconnectTimer = setTimeout(() => {

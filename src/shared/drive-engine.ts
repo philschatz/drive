@@ -27,8 +27,11 @@ import {
 } from './storage-keys';
 import { PeerLastSeen } from './peer-last-seen';
 import { createKeyhiveRepo, type KeyhiveRepo } from './keyhive-repo';
-import { KeyhiveResetRequiredError, KEYHIVE_STORAGE_GENERATION } from './keyhive-format';
-import { buildBackupDocEntry } from './legacy-backup';
+import { KeyhiveResetRequiredError, KEYHIVE_STORAGE_GENERATION, resetKeyhiveState } from './keyhive-format';
+import { OfflineNetworkAdapter } from './net-adapter';
+import { buildBackupDocEntry, buildLegacyBackup } from './legacy-backup';
+import { legacyStorageOf } from './legacy-storage';
+import { stageFullRestore, applyPendingRestore, isStagedRestoreKey } from './full-restore';
 import { EngineRecovery } from './engine-recovery';
 import { RELAY_PEER_ID } from './relay-identity';
 import type { EngineHost } from './engine-host';
@@ -102,6 +105,9 @@ const OPEN_DOCS_IN_BACKGROUND = true;
  */
 const DOC_LOAD_WAIT_MS = 20_000;
 
+/** How long a caller waits to hear that its change is on disk (see `whenStored`). */
+const CHANGE_STORE_WAIT_MS = 10_000;
+
 /** Order-insensitive head-set equality. A missing record never equals. */
 export function headsEqual(a: string[] | undefined, b: string[]): boolean {
   if (!a || a.length !== b.length) return false;
@@ -112,11 +118,10 @@ export function headsEqual(a: string[] | undefined, b: string[]): boolean {
 /**
  * Peers to surface as connected devices/contacts in the UI (counts + dots).
  *
- * The stateless relay completes the automerge-repo handshake with a real peerId
- * (RELAY_PEER_ID, which decodes to a valid keyhive Identifier nobody holds — see
- * relay-identity.ts), so keyhive's network adapter registers it as a peer-candidate
- * and it lands in `repo.peers` like any device. It is a message router, not a
- * device or contact, so it must be excluded from user-facing peer counts and dots.
+ * The stateless relay answers `join` under a peerId of its own (RELAY_PEER_ID,
+ * see relay-identity.ts). It is a message router, not a device or contact, so
+ * it must never count as one. The channel's peer list already leaves it out;
+ * this is the same rule for any other list of peerIds.
  */
 export function visiblePeerIds(repoPeers: readonly string[]): string[] {
   return repoPeers.filter((p) => p !== RELAY_PEER_ID);
@@ -133,7 +138,6 @@ export class EngineCore {
   protected repo: any = null;
   /** Everything createKeyhiveRepo returned — the parts below, plus the channel, links and relations. */
   protected khRepo: KeyhiveRepo | null = null;
-  protected khIntegration: any = null;
   protected khOps: KeyhiveOps | null = null;
   protected bridge: any = null;
   protected Automerge: any = null;
@@ -142,12 +146,11 @@ export class EngineCore {
   protected PresenceClass: any = null;
   protected amDocIdFromBytes: ((bytes: Uint8Array) => string) | null = null;
   protected khDocIdFromAm: ((docId: string) => any) | null = null;
-  protected setNextDocId: ((bytes: Uint8Array) => void) | null = null;
 
   /**
-   * Set by init() when the stored keyhive state is in an older, unreadable
-   * format: keyhive and the repo were NOT booted, and stay that way until the
-   * state is reset. While set, engine-recovery.ts answers every request itself
+   * Set by init() when the device still holds an earlier storage generation's
+   * state (keyhive-format.ts): keyhive and the repo were NOT booted, and stay
+   * that way until the device is reset. While set, engine-recovery.ts answers every request itself
    * and only the reset screen's two requests do anything.
    */
   resetRequired: { reason: string; docCount: number } | null = null;
@@ -162,6 +165,8 @@ export class EngineCore {
   // arrives before the doc handle has loaded (same reason pendingSubs exists), and
   // hanging it off the entry would silently drop it on a cold page load.
   protected cursorSubs = new Map<string, Map<string, string[]>>();
+  /** Documents with a validation subscription, loaded yet or not. */
+  private validationWanted = new Set<string>();
 
   // Query caching.
   private jqCache = new LRU<string, (input: any) => any>(64);
@@ -200,6 +205,7 @@ export class EngineCore {
   // 2000ms default. Only the browser worker sets this (from a build-time env, to
   // speed up the E2E convergence floor); the CLI/CalDAV leave it at the default.
   private syncRequestInterval?: number;
+  private lastSeenFlush: ReturnType<typeof setInterval> | null = null;
 
   constructor(host: EngineHost, opts?: { syncRequestInterval?: number }) {
     this.host = host;
@@ -207,7 +213,7 @@ export class EngineCore {
   }
 
   // ── small accessors ────────────────────────────────────────────────────────
-  get peerId(): string { return this.repo?.peerId; }
+  get peerId(): string { return this.khRepo?.peerId as string; }
   get keyhiveOps(): KeyhiveOps | null { return this.khOps; }
   get automergeRepo(): any { return this.repo; }
 
@@ -233,37 +239,75 @@ export class EngineCore {
     }
   }
 
-  /** Mint a keyhive-backed automerge doc (keyhive doc, next-doc-id, create, enable-sharing). */
+  /**
+   * Create a document: keyhive's, co-rooted by the user group, with `initialJson`
+   * as its first (encrypted) record. Resolves once that record is stored.
+   */
   protected async createKeyhiveDocHandle(initialJson: any): Promise<any> {
-    const { docIdBytes } = await this.khOps!.createKeyhiveDoc();
-    this.setNextDocId!(docIdBytes);
-    const handle = await this.repo!.create2(initialJson);
-    await this.khOps!.enableSharing(handle.documentId, docIdBytes);
+    return await this.khRepo!.createDocument(initialJson);
+  }
+
+  /**
+   * Create a document from a lossless binary (an Automerge.save payload).
+   *
+   * A binary saved by this generation carries signed changes and is imported
+   * whole, history included. One from before it — every backup made before the
+   * upgrade — cannot be: its changes are unsigned, and a document here takes
+   * only signed ones. Its content is copied into a new document instead, the
+   * way a restore to an earlier version writes one: the rich-text-aware copy
+   * keeps Peritext marks and block markers, which hydrating from plain JSON
+   * would flatten. The history before the copy is not carried over.
+   */
+  protected async createKeyhiveDocHandleFromBinary(binary: Uint8Array): Promise<any> {
+    try {
+      return await this.khRepo!.importDocument(binary);
+    } catch (err) {
+      log.debug('not importable with its history; copying its content instead:', errMsg(err));
+    }
+    const loaded = this.Automerge.load(binary);
+    const handle = await this.khRepo!.createDocument();
+    await this.whenStored(handle.documentId,
+      handle.change((d: any) => syncToTarget(d, loaded, richTextAwareStringSync(this.Automerge, loaded))));
     return handle;
   }
 
   /**
-   * Mint a keyhive-backed automerge doc from a lossless binary (an Automerge.save
-   * payload). `create2`'s `Automerge.from` JSON hydration would flatten Peritext
-   * fields, so the empty minted handle adopts the loaded binary directly — the
-   * same adoption pattern Repo.import uses — preserving marks and block markers.
+   * A change has been applied to a document; `stored` settles when it is on
+   * disk. The document has already changed and subscribers are told at once —
+   * this is so that a change which could not be stored is not lost silently
+   * (the Repo applies no further change to that document after one).
+   *
+   * The wait is bounded. A change is stored encrypted, and while keyhive cannot
+   * encrypt for the document — this device was removed from it, say — the
+   * backend holds the change in memory and `stored` stays pending, possibly for
+   * good. That is not this caller's to wait out.
    */
-  protected async createKeyhiveDocHandleFromBinary(binary: Uint8Array): Promise<any> {
-    const { docIdBytes } = await this.khOps!.createKeyhiveDoc();
-    this.setNextDocId!(docIdBytes);
-    const handle = await this.repo!.create2();
-    handle.update(() => this.Automerge.load(binary));
-    await this.khOps!.enableSharing(handle.documentId, docIdBytes);
-    return handle;
+  protected whenStored(docId: string, stored: Promise<unknown>): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const settled = Promise.resolve(stored).then(() => undefined, (err) => {
+      log.error(`a change to ${docId} could not be stored:`, errMsg(err));
+      throw err;
+    });
+    const waitedEnough = new Promise<void>((resolve) => {
+      timer = setTimeout(() => {
+        log.warn(`a change to ${docId} is not stored yet (it may be waiting for a key to be encrypted under)`);
+        resolve();
+      }, CHANGE_STORE_WAIT_MS);
+      (timer as any).unref?.();
+    });
+    return Promise.race([settled, waitedEnough]).finally(() => clearTimeout(timer));
   }
 
   /** Overwrite a doc with a target snapshot, unpin it, and push subscribers. */
   private async restoreDoc(docId: string, targetDoc: any): Promise<void> {
     const handle = await this.getOrLoadHandle(docId);
-    handle.change((d: any) => syncToTarget(d, targetDoc, richTextAwareStringSync(this.Automerge, targetDoc)));
+    const stored = this.whenStored(docId,
+      handle.change((d: any) => syncToTarget(d, targetDoc, richTextAwareStringSync(this.Automerge, targetDoc))));
+    stored.catch(() => { /* reported by the await below */ });
     const entry = this.docRegistry.get(docId);
     if (entry) entry.pinnedVersion = null;
     await this.pushToSubscriptions(docId);
+    await stored;
   }
 
   // ── keyhive doc-id helpers ─────────────────────────────────────────────────
@@ -297,21 +341,31 @@ export class EngineCore {
   /**
    * The handle for a document, loading it if need be.
    *
-   * `Repo.find` rejects when nothing has the document. With documents syncing
-   * over encrypted links it can also simply go on waiting: the commits are
-   * here but the key that opens them has not arrived, or the peer that has the
-   * document is not linked yet. A caller that is itself being waited on (a
-   * request, the home-list reconcile, boot) gets a bounded wait and a plain
-   * error; one that is only preparing a document in the background passes
-   * `'unbounded'` and is called back whenever the document does turn up.
+   * `Repo.find` rejects at once when nothing has the document right now — it
+   * is not stored here and no linked peer offers it — and otherwise waits: the
+   * records may be here while the key that opens them has not arrived. A
+   * caller that is itself being waited on (a request, the home-list reconcile,
+   * boot) gets that: a quick "unavailable", or a bounded wait and a plain
+   * error. One that is only preparing a document in the background passes
+   * `'unbounded'`: it waits through "unavailable" as well, and is called back
+   * whenever the document does turn up — when its peer is linked, or its key
+   * arrives. `'patient'` is that wait with the bound on it, for the one request
+   * that is a person opening a document: the link that brings it may be a
+   * moment from coming up, and an error page would be the wrong answer.
+   *
+   * A handle is always of a readable document; there is no handle that is
+   * still loading.
    */
-  protected async getOrLoadHandle(docId: string, wait: 'bounded' | 'unbounded' = 'bounded'): Promise<any> {
+  protected async getOrLoadHandle(docId: string, wait: 'bounded' | 'patient' | 'unbounded' = 'bounded'): Promise<any> {
     const existing = this.docRegistry.get(docId);
     if (existing) return existing.handle;
     const r = this.getRepo();
-    if (wait === 'unbounded') return await r.find(docId as any);
+    if (wait === 'unbounded') return await this.khRepo!.openDocument(docId);
+    const signal = AbortSignal.timeout(DOC_LOAD_WAIT_MS);
     try {
-      return await r.find(docId as any, { signal: AbortSignal.timeout(DOC_LOAD_WAIT_MS) });
+      return wait === 'patient'
+        ? await this.khRepo!.openDocument(docId, signal)
+        : await r.find(docId as any, { signal });
     } catch (err: any) {
       if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
         throw new Error('Document is not available yet — it is still arriving, or its key has not reached this device.');
@@ -332,21 +386,10 @@ export class EngineCore {
         this.refreshSeenState(docId);
         if (this.watchSurface.watchedDocs.has(docId)) this.watchSurface.emitWatchUpdate(docId);
       };
+      // Fires for this device's changes and for a peer's alike.
       handle.on('change', onChange);
-      // Some automerge-repo versions also emit 'doc' for remote changes
-      if (typeof handle.on === 'function') handle.on('doc', onChange);
-      // Initial seen-state + summary delivery once loaded — covers docs
-      // background-opened by the home page's peek subscriptions, where the drain's
-      // push below early-returns on a not-yet-ready handle and no change event may
-      // ever fire. Only push when we actually had to wait (readyNow false), so a
-      // handle that was ready at drain time isn't posted twice.
-      const readyNow = handle.isReady?.();
-      Promise.resolve(readyNow ? undefined : handle.whenReady?.())
-        .then(() => {
-          this.refreshSeenState(docId);
-          if (!readyNow) void this.pushToSubscriptions(docId);
-        })
-        .catch(() => { /* unavailable — stays unknown */ });
+      // Its heads are known from the start: a handle is only ever of a loaded document.
+      this.refreshSeenState(docId);
       // Drain subscriptions that were registered before the doc was opened
       const pending = this.pendingSubs.get(docId);
       if (pending) {
@@ -371,39 +414,36 @@ export class EngineCore {
     if (h.doc?.()?.['@type'] === DRIVE_SETTINGS_TYPE) {
       this.settingsSurface.assertValidSettingsChange(h, applyFn);
     }
-    h.change(applyFn);
+    // Throws here, before anything changed, if `applyFn` throws.
+    const stored = this.whenStored(docId, h.change(applyFn));
+    stored.catch(() => { /* reported by the await below */ });
     await this.pushToSubscriptions(docId);
     if (this.settingsSurface.driveSettingsHandle === h) this.settingsSurface.refreshFromSettingsDoc();
+    await stored;
     return h;
   }
 
   /**
-   * Best-effort save of loaded docs to the durable store, so an imminent page
-   * unload never loses the last in-memory edits (the Repo's debounce may not
-   * have flushed them yet). Returns the number of docs saved. `docId` limits
-   * the flush to one doc (the worker flushes the open doc on hidden); absent,
-   * every registered handle is flushed. Not a complete fix for a hard close:
-   * a page being torn down cannot await a postMessage round trip. Shrinking the
-   * window further means tuning `saveDebounceRate` where the Repo is built.
+   * Wait until the changes made so far are on disk, so an imminent page unload
+   * does not lose the last of them. A change is handed to storage as it is
+   * made; this is the barrier behind that. Returns the number of documents it
+   * covered. `docId` limits it to one (the worker flushes the open doc on
+   * hidden); absent, every open document is covered. Not a complete fix for a
+   * hard close: a page being torn down cannot await a postMessage round trip.
    */
   protected async flushStorage(docId?: string): Promise<number> {
-    const storage = this.repo?.storageSubsystem;
-    if (!storage) return 0;
-    const handles = docId
-      ? [this.docRegistry.get(docId)?.handle].filter(Boolean)
-      : [...this.docRegistry.values()].map(e => e.handle);
-    let saved = 0;
-    for (const handle of handles) {
-      const doc = handle?.doc?.();
-      if (!doc) continue;
-      try {
-        await storage.saveDoc(handle.documentId, doc);
-        saved++;
-      } catch (err) {
-        log.warn(`flush-storage failed for ${handle.documentId}:`, errMsg(err));
-      }
+    if (!this.repo) return 0;
+    const ids = docId
+      ? (this.docRegistry.has(docId) ? [docId] : [])
+      : [...this.docRegistry.keys()];
+    if (ids.length === 0) return 0;
+    try {
+      await this.repo.flush(ids);
+      return ids.length;
+    } catch (err) {
+      log.warn('flush-storage failed:', errMsg(err));
+      return 0;
     }
-    return saved;
   }
 
   // ── Backup (tiers) ──────────────────────────────────────────────────────────
@@ -414,8 +454,9 @@ export class EngineCore {
    * - 'docs': one materialized doc state per home-list doc; unreadable docs are
    *   skipped with a warning, never aborting the export.
    * - 'settings': the DriveSettings surface (friends / deviceNames / archivedDocIds).
-   * - 'full': every non-cache app-storage kv pair + every automerge documents
-   *   chunk (which also covers keyhive's keyhive-db keys).
+   * - 'full': every non-cache app-storage kv pair + everything in the storage
+   *   the backend keeps (the device key, keyhive's state, the documents as
+   *   ciphertext).
    */
   protected async exportBackup(tiers: BackupTier[]): Promise<BackupPayload> {
     const want = new Set(tiers);
@@ -430,8 +471,14 @@ export class EngineCore {
     };
 
     if (want.has('full')) {
-      const chunks = await this.host.storage.loadRange([]);
-      payload.storage = chunks.map((c: any) => ({ key: c.key, data: c.data }));
+      // What has been accepted so far goes to disk first; then the disk is read
+      // in one go, so the copy is of a single moment.
+      try { await this.khRepo?.flush(); }
+      catch (err) { log.warn('export-backup: not everything could be flushed first:', errMsg(err)); }
+      const entries = await this.host.storage.loadPrefix('');
+      payload.storage = entries
+        .filter(([key]) => !isStagedRestoreKey(key))
+        .map(([key, data]) => ({ key, data }));
       const kvEntries = (await this.host.kv.entries()).filter(([k]) => !k.startsWith(CACHE_PREFIX));
       payload.kv = kvEntries.map(([key, value]) => ({ key, value }));
       return payload;
@@ -517,9 +564,6 @@ export class EngineCore {
           }
           const docId = handle.documentId;
           list.unshift({ id: docId, type: item.metadata?.type ?? handle.doc()?.['@type'], name: item.metadata?.name });
-          if (this.repo?.storageSubsystem && handle.doc()) {
-            void this.repo.storageSubsystem.saveDoc(docId, handle.doc());
-          }
           this.getOrCreateEntry(docId, handle);
           imported++;
         } catch (err) {
@@ -533,8 +577,8 @@ export class EngineCore {
       }
     }
 
-    // A snapshot from another keyhive generation (a pre-reset backup carries no
-    // tag at all) names user groups and documents that no longer exist. Its
+    // A snapshot from another storage generation (a pre-reset backup carries an
+    // older tag, or none at all) names user groups and documents that no longer exist. Its
     // device names are still good — a reset keeps the device key they are keyed
     // by — but its friends and archive tombstones are dropped, not restored.
     const sameGeneration = (payload.keyhive ?? 1) === KEYHIVE_STORAGE_GENERATION;
@@ -545,7 +589,7 @@ export class EngineCore {
         ? payload.settings
         : { deviceNames: payload.settings.deviceNames });
     }
-    if (skippedFriends) log.info(`import-backup: ${skippedFriends} friend(s) not restored (backup predates the keyhive reset)`);
+    if (skippedFriends) log.info(`import-backup: ${skippedFriends} friend(s) not restored (backup predates the reset)`);
 
     return { imported, skipped, reload: true, skippedFriends };
   }
@@ -592,39 +636,44 @@ export class EngineCore {
   }
 
   /**
-   * Destructive full restore: wipe the automerge/keyhive storage and the kv
-   * store, rewrite them from the payload, reset in-memory state, then signal
-   * reload — the new worker boots fresh from the restored keyhive data.
+   * Destructive full restore: everything in storage and in the kv store is
+   * replaced by the payload's.
+   *
+   * Not here, though. The backend owns the storage and is running; what this
+   * does is stage the payload (full-restore.ts) and signal the reload, and the
+   * boot after it — `init()`, before the backend exists — puts it in place.
+   * Until that reload this engine carries on as it was.
+   *
+   * A full backup from an earlier storage generation cannot be put back as it
+   * is: this build could not start on it. Its documents and settings are read
+   * out of it and imported the way a snapshot is.
    */
   private async importFullBackup(payload: BackupPayload): Promise<BackupResult> {
-    await this.host.storage.removeRange([]);
+    if ((payload.keyhive ?? 1) !== KEYHIVE_STORAGE_GENERATION) return this.importOlderFullBackup(payload);
+    const entries: { key: string; data: Uint8Array }[] = [];
     for (const chunk of payload.storage ?? []) {
-      if (!Array.isArray(chunk?.key) || !(chunk?.data instanceof Uint8Array)) continue;
-      await this.host.storage.save(chunk.key, chunk.data);
+      if (typeof chunk?.key === 'string' && chunk.data instanceof Uint8Array) entries.push({ key: chunk.key, data: chunk.data });
     }
-    await this.host.kv.delPrefix('data:');
-    await this.host.kv.delPrefix('settings:');
-    await this.host.kv.delPrefix(CACHE_PREFIX);
-    for (const pair of payload.kv ?? []) {
-      if (typeof pair?.key !== 'string') continue;
-      if (pair.key.startsWith(CACHE_PREFIX)) continue;
-      await this.host.kv.set(pair.key, pair.value);
-    }
-
-    // Drop every in-memory doc/query/subscription so nothing stale survives to
-    // the reload; the new worker boots fresh from the restored stores.
-    this.docRegistry.clear();
-    this.subIdToDocId.clear();
-    this.pendingSubs.clear();
-    this.cursorSubs.clear();
-    this.queryResultCache.clear();
-    this.jqCache.clear();
-    this.unseenChanges = {};
-    this.lastViewedHeads = {};
-    this.presenceSurface.clearAll();
-    this.settingsSurface.resetDriveSettings();
-
+    const kv = (payload.kv ?? []).filter((pair) => typeof pair?.key === 'string');
+    await stageFullRestore(this.host.storage, entries, kv);
     return { imported: 0, skipped: [], reload: true, skippedFriends: 0 };
+  }
+
+  private async importOlderFullBackup(payload: BackupPayload): Promise<BackupResult> {
+    const chunks: { key: string[]; data: Uint8Array }[] = [];
+    for (const chunk of payload.storage ?? []) {
+      if (Array.isArray(chunk?.key) && chunk.data instanceof Uint8Array) chunks.push({ key: chunk.key, data: chunk.data });
+    }
+    const stored = (key: string): unknown => payload.kv?.find((pair) => pair?.key === key)?.value;
+    const docs = stored(KEYS.docIds);
+    const { payload: snapshot, unreadable } = await buildLegacyBackup({
+      storage: legacyStorageOf(chunks),
+      Automerge: this.Automerge,
+      docs: Array.isArray(docs) ? docs : [],
+      settings: stored(KEYS.driveSettings),
+    });
+    const result = await this.importSnapshotBackup(snapshot);
+    return { ...result, skipped: [...result.skipped, ...unreadable] };
   }
 
   // ── "New changes since last viewed" ────────────────────────────────────────
@@ -672,7 +721,6 @@ export class EngineCore {
     const entry = this.docRegistry.get(docId);
     if (!entry) return;
     const handle = entry.handle;
-    if (handle.isReady && !handle.isReady()) return; // heads unknown until load
     const heads: string[] = handle.heads ? handle.heads() : [];
     if (heads.length === 0) return;
     if (this.hasViewingSub(entry)) this.markViewed(docId, heads);
@@ -804,7 +852,6 @@ export class EngineCore {
     if (!hasQuerySubs && !hasValidation) return;
 
     const handle = entry.handle;
-    if (handle.isReady && !handle.isReady()) return;
     const rawDoc = handle.doc();
     if (!rawDoc) return;
     const index = this.historyIndexFor(docId, rawDoc);
@@ -1003,7 +1050,7 @@ export class EngineCore {
 
   protected async reconcileHomeDocsAfterLink(): Promise<void> {
     for (let i = 0; i < 6; i++) {
-      try { this.khIntegration?.networkAdapter?.syncKeyhive?.(); } catch { /* best effort */ }
+      this.khRepo?.syncKeyhive();
       await this.reconcileHomeDocs();
       await new Promise((r) => setTimeout(r, 1500));
     }
@@ -1108,13 +1155,54 @@ export class EngineCore {
   }
 
   private postStatus(): void {
-    const peers = visiblePeerIds(this.repo ? this.repo.peers : []);
+    const peers = visiblePeerIds(this.khRepo ? this.khRepo.peers.list() : []);
     const peerCount = peers.length;
     this.emit({ type: peerCount > 0 ? 'peer-connected' : 'peer-disconnected', peerCount, peers });
   }
 
+  /**
+   * Whether an earlier build's state on this device holds nothing a person
+   * could want back: no documents, no user group, no friends. That is a browser
+   * that opened the app once, and it is not asked to "reset".
+   */
+  private async nothingToKeep(): Promise<boolean> {
+    const kv = this.host.kv;
+    if (((await kv.get<StoredDocEntry[]>(KEYS.docIds)) ?? []).length > 0) return false;
+    if (await kv.get<string>(KEYS.userGroupId)) return false;
+    const settings = await kv.get<unknown>(KEYS.driveSettings);
+    if (typeof settings === 'string') return false;
+    const friends = (settings as { friends?: Record<string, unknown> } | null)?.friends;
+    return !friends || Object.keys(friends).length === 0;
+  }
+
+  /**
+   * Stop everything: presence, the links and the channel, then the Repo, which
+   * flushes and closes storage. The engine is not usable afterwards. A page
+   * never calls this — its engine ends with its worker — but a Node program
+   * that wants to exit cleanly, and a test, do.
+   */
+  async shutdown(): Promise<void> {
+    if (this.lastSeenFlush) { clearInterval(this.lastSeenFlush); this.lastSeenFlush = null; }
+    this.watchSurface.stopWatching();
+    this.presenceSurface.clearAll();
+    const kh = this.khRepo;
+    this.khRepo = null;
+    this.repo = null;
+    await kh?.close();
+  }
+
   // ── Init ─────────────────────────────────────────────────────────────────
   async init(): Promise<void> {
+    // A full backup staged by the previous session replaces everything —
+    // storage and the settings read below — before any of it is looked at.
+    try {
+      if (await applyPendingRestore(this.host.storage, this.host.kv)) log.info('applied the staged full backup');
+    } catch (err) {
+      log.error('applying the staged full backup failed:', errMsg(err));
+      this.emit({ type: 'error', message: `Restoring the backup failed: ${errMsg(err)}` });
+      return;
+    }
+
     // Hydrate the debug-enable flag from its persisted setting. When on it also
     // disables the caches (bypass checks below), traces keyhive calls, and turns
     // the logger up to debug — which is what re-enables the per-message
@@ -1168,9 +1256,12 @@ export class EngineCore {
     });
 
     try {
-      const kh = await createKeyhiveRepo({
+      const boot = () => createKeyhiveRepo({
         storage: this.host.storage,
-        networkAdapter: this.host.network.networkAdapter,
+        legacyStorage: this.host.legacyStorage,
+        loadModules: this.host.loadModules,
+        // A host with no relay (the CLI's local commands) has no adapter.
+        networkAdapter: this.host.network.networkAdapter ?? new OfflineNetworkAdapter(),
         // A label only: the bridge appends a per-boot random component, so the
         // peerId is `<device key>-drive-<random>` (see peer-id.ts). One engine
         // per device is enforced above this, by the tab-leader Web Lock.
@@ -1188,11 +1279,12 @@ export class EngineCore {
         // share a document, it is who this device is related to.
         friendGroupIds: () => Object.keys(this.settingsSurface.driveSettingsDoc()?.friends ?? {}),
         onPeerHeard: (peerId) => lastSeen.heard(peerId),
-        onBeforeShareConfigChanged: () => {
-          // After keyhive ingests remote ops, (re)resolve the settings doc (so a
-          // deferred pointer or a just-synced settings doc loads) AND reconcile the
-          // home list. Run independently so settings-doc sync never delays the home
-          // list — reconcile's own safety-net drops the settings doc if it races
+        onKeyhiveChanged: () => {
+          // Keyhive's state changed (a membership, a key — from this device or
+          // a peer): (re)resolve the settings doc (so a deferred pointer or a
+          // just-synced settings doc loads) AND reconcile the home list. Run
+          // independently so settings-doc sync never delays the home list —
+          // reconcile's own safety-net drops the settings doc if it races
           // ahead of driveSettingsDocId being set.
           void this.settingsSurface.ensureDriveSettingsDoc();
           void this.reconcileHomeDocs();
@@ -1201,9 +1293,18 @@ export class EngineCore {
           this.emit({ type: 'kh-state-changed' });
         },
       });
+      let kh: KeyhiveRepo;
+      try {
+        kh = await boot();
+      } catch (err) {
+        if (!(err instanceof KeyhiveResetRequiredError) || !(await this.nothingToKeep())) throw err;
+        // Nothing was started, and there is nothing to ask about.
+        await resetKeyhiveState(this.host.storage, this.host.legacyStorage, this.host.kv);
+        log.info(`left an unused profile of an older version behind (${err.reason})`);
+        kh = await boot();
+      }
       this.repo = kh.repo;
       this.khRepo = kh;
-      this.khIntegration = kh.integration;
       this.khOps = kh.khOps;
       this.bridge = kh.bridge;
       this.Automerge = kh.Automerge;
@@ -1211,7 +1312,6 @@ export class EngineCore {
       this.PresenceClass = kh.Presence;
       this.amDocIdFromBytes = kh.amDocIdFromBytes;
       this.khDocIdFromAm = kh.khDocIdFromAm;
-      this.setNextDocId = kh.setNextDocId;
 
       // Creating or adopting the user group changes what this device announces
       // to the relay, and not every path that does so also touches the settings
@@ -1246,26 +1346,25 @@ export class EngineCore {
 
       // The last-seen record is told first, so its push precedes the peer
       // list that drops the device: a row is never drawn offline without its time.
-      const ns = this.repo.networkSubsystem;
-      ns.on('peer', ({ peerId }: { peerId: string }) => {
-        if (peerId !== RELAY_PEER_ID) lastSeen.connected(peerId);
+      kh.peers.onJoined((peerId) => {
+        lastSeen.connected(peerId);
         this.postStatus();
       });
-      ns.on('peer-disconnected', ({ peerId }: { peerId: string }) => {
-        if (peerId !== RELAY_PEER_ID) lastSeen.disconnected(peerId);
+      kh.peers.onLeft((peerId) => {
+        lastSeen.disconnected(peerId);
         this.postStatus();
       });
       // A peer announced before these listeners were attached.
-      for (const peerId of visiblePeerIds(this.repo.peers)) lastSeen.connected(peerId);
+      for (const peerId of visiblePeerIds(kh.peers.list())) lastSeen.connected(peerId);
       // Devices that are offline at startup show their time from the first paint.
       this.emit({ type: 'peer-last-seen', seen: lastSeen.current() });
       // Nothing announces a tab being closed, so the connected devices' times
       // are stored as it goes; a closed tab or a crash loses at most this long.
-      const lastSeenFlush = setInterval(() => lastSeen.flush(), PEER_LAST_SEEN_FLUSH_MS);
+      this.lastSeenFlush = setInterval(() => lastSeen.flush(), PEER_LAST_SEEN_FLUSH_MS);
       // Node only (browser timers are numbers): must not hold a CLI command open.
-      (lastSeenFlush as any).unref?.();
+      (this.lastSeenFlush as any).unref?.();
 
-      log.info('secure repo created, peerId:', this.repo.peerId);
+      log.info('secure repo created, peerId:', kh.peerId);
 
       // Pre-register docs with keyhive and push doc list + contact names BEFORE
       // kh-ready so code awaiting keyhiveReady can read them immediately.
@@ -1308,7 +1407,7 @@ export class EngineCore {
         // reset screen, and engine-recovery.ts gates every request from here.
         const docCount = ((await this.host.kv.get<StoredDocEntry[]>(KEYS.docIds)) ?? []).length;
         this.resetRequired = { reason: khErr.reason, docCount };
-        log.warn(`keyhive state is in an older format (${khErr.reason}); waiting for a reset`);
+        log.warn(`this device's saved state is from an older version (${khErr.reason}); waiting for a reset`);
         this.emit({ type: 'reset-required', reason: khErr.reason, docCount });
         return;
       }
@@ -1336,7 +1435,7 @@ export class EngineCore {
     }
 
     log.info('init complete');
-    this.emit({ type: 'ready', peerId: this.repo!.peerId });
+    this.emit({ type: 'ready', peerId: this.khRepo!.peerId });
   }
 
   // ── Message dispatch (browser worker shell) ────────────────────────────────
@@ -1406,23 +1505,14 @@ export class EngineCore {
 
     if (msg.type === 'create-doc') {
       await this.respond(msg.id, async () => {
-        if (!this.repo || !this.khOps || !this.setNextDocId) throw new Error('Secure repo not available');
+        if (!this.khRepo || !this.khOps) throw new Error('Secure repo not available');
+        // Resolves once the document's first record is stored.
         const handle = await this.createKeyhiveDocHandle(msg.initialJson);
-        {
-          const earlyList = (await this.host.kv.get<StoredDocEntry[]>(KEYS.docIds)) ?? [];
-          earlyList.unshift({ id: handle.documentId, ...(msg.metadata ?? {}) });
-          await this.host.kv.set(KEYS.docIds, earlyList);
-          emit({ type: 'doc-list-updated', list: earlyList });
-        }
-        const docId = handle.documentId;
-        const doc = handle.doc();
-        if (this.repo.storageSubsystem && doc) {
-          this.repo.storageSubsystem.saveDoc(docId, doc).then(() => {
-            log.debug(`create-doc: saveDoc OK for ${docId}`);
-          }).catch((err: any) => {
-            log.error(`create-doc: saveDoc FAILED for ${docId}:`, err);
-          });
-        }
+        const docId: string = handle.documentId;
+        const earlyList = (await this.host.kv.get<StoredDocEntry[]>(KEYS.docIds)) ?? [];
+        earlyList.unshift({ id: docId, ...(msg.metadata ?? {}) });
+        await this.host.kv.set(KEYS.docIds, earlyList);
+        emit({ type: 'doc-list-updated', list: earlyList });
         return { docId };
       });
       return;
@@ -1433,7 +1523,7 @@ export class EngineCore {
         emit({ type: 'open-doc-progress', id: msg.id, pct, message });
       await this.respond(msg.id, async () => {
         this.settingsSurface.pinnedDocs.add(msg.docId);
-        if (this.khOps && this.khDocIdFromAm && this.khIntegration) {
+        if (this.khOps && this.khDocIdFromAm) {
           try {
             const doc = await this.khOps.kh.getDocument(this.khDocIdFromAm(msg.docId));
             if (doc) {
@@ -1445,25 +1535,13 @@ export class EngineCore {
           }
         }
         progress(10, 'Finding document…');
-        const handle = await this.getOrLoadHandle(msg.docId);
+        // A document that is not here yet is waited for, for a while: the peer
+        // that has it may be a moment from being linked. The page shows what it
+        // has cached meanwhile, and the wait ends in a plain error.
+        const handle = await this.getOrLoadHandle(msg.docId, 'patient');
         this.getOrCreateEntry(msg.docId, handle);
-        progress(50, 'Loading document data…');
-        if (handle.isReady ? handle.isReady() : false) {
-          progress(100, 'Ready');
-          return { docId: msg.docId };
-        }
-        // Await readiness OR unavailability so a doc no online peer has resolves
-        // the wait (as 'unavailable') instead of hanging forever. `Repo.find()`
-        // already rejects on unavailable, and getOrLoadHandle bounds the wait
-        // for a document that is neither — both caught below — but a handle
-        // that reaches this branch and then goes unavailable is reported as an
-        // error rather than left pending.
-        await handle.whenReady(['ready', 'unavailable']);
-        if (handle.isReady ? handle.isReady() : true) {
-          progress(100, 'Ready');
-          return { docId: msg.docId };
-        }
-        throw new Error('Document is unavailable — no connected peer has it yet.');
+        progress(100, 'Ready');
+        return { docId: msg.docId };
       });
       return;
     }
@@ -1491,18 +1569,27 @@ export class EngineCore {
           emit({ type: 'update-validation', docId: msg.docId, errors: valIdbCached.result });
         }
       }
-      try {
-        const handle = await this.getOrLoadHandle(msg.docId);
+      this.validationWanted.add(msg.docId);
+      const attach = async (handle: any) => {
+        if (!this.validationWanted.has(msg.docId)) return; // unsubscribed while it loaded
         const entry = this.getOrCreateEntry(msg.docId, handle);
         entry.validationSubscribed = true;
         await this.pushToSubscriptions(msg.docId);
+      };
+      try {
+        await attach(await this.getOrLoadHandle(msg.docId));
       } catch (err: any) {
         emit({ type: 'update-validation', docId: msg.docId, errors: [] });
+        // A subscription, not a request: a document that is still on its way
+        // is validated when it gets here.
+        void this.getOrLoadHandle(msg.docId, 'unbounded').then(attach)
+          .catch((e) => log.debug(`subscribe-validation: ${msg.docId} did not load:`, errMsg(e)));
       }
       return;
     }
 
     if (msg.type === 'unsubscribe-validation') {
+      this.validationWanted.delete(msg.docId);
       const entry = this.docRegistry.get(msg.docId);
       if (entry) entry.validationSubscribed = false;
       return;
@@ -1666,6 +1753,7 @@ export class EngineCore {
           this.docRegistry.delete(msg.docId);
         }
         this.cursorSubs.delete(msg.docId);
+        this.validationWanted.delete(msg.docId);
         this.queryResultCache.deletePrefix(docCachePrefix(msg.docId));
         await this.host.kv.delPrefix(docCachePrefix(msg.docId));
         this.pruneSeenState(msg.docId);
@@ -1685,7 +1773,7 @@ export class EngineCore {
           this.khOps.khDocuments.delete(removedKhDocId);
         }
         // Drop the doc's local automerge data (local-only: peers keep theirs).
-        try { this.repo?.delete(msg.docId as any); } catch (err: any) {
+        try { await this.repo?.delete(msg.docId as any); } catch (err: any) {
           log.warn('repo.delete failed on archive:', errMsg(err));
         }
         this.emit({ type: 'doc-list-updated', list: filtered });

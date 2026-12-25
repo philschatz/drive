@@ -1,6 +1,7 @@
 /**
  * A small world of real devices, stored by one version of keyhive so that a
- * later version can be booted on it (tests/keyhive-compat.test.ts).
+ * later version can be booted on it — or, when the later version is a new
+ * storage generation, be shown to recognise it (tests/keyhive-compat.test.ts).
  *
  * `captureKeyhiveProfile` plays out, through the real stack of
  * two-peer-harness.ts, what a user's profile holds after a while: a second
@@ -8,6 +9,10 @@
  * together, and a document the friend was removed from (so a revocation and
  * the key epochs around it are in the state). It then closes everyone and
  * returns each device's storage, byte for byte.
+ *
+ * The fixtures of storage generation 2 (keyhive 0.8.0, 0.9.0) hold
+ * automerge-repo 2 storage, whose keys are arrays; from generation 3 on a key
+ * is a string. `seedDevice` and `seedLegacyDevice` are the two readers.
  *
  * A capture is made on the version that is about to be left:
  *
@@ -22,7 +27,7 @@ import {
   startRecordingRelay, startPeer, befriend, createSharedDoc, openDoc, waitFor, missingFromSyncStore,
   type HarnessPeer,
 } from './two-peer-harness';
-import { makeMemStorage, type MemStorage } from './mem-storage';
+import { makeDriveStorage, makeMemStorage, type DriveMemStorage, type MemStorage } from './mem-storage';
 import { binFromJson } from './legacy-fixture';
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -33,7 +38,8 @@ export interface CapturedDevice {
   groupId: string;
   /** Devices remembered from a device link (the engine's `data:auth:linked-devices`). */
   linked: Record<string, number>;
-  storage: { key: string[]; data: Uint8Array }[];
+  /** Keys are strings from storage generation 3 on, arrays before it. */
+  storage: { key: string | string[]; data: Uint8Array }[];
 }
 
 export interface CapturedDoc {
@@ -137,15 +143,13 @@ export async function captureKeyhiveProfile(): Promise<KeyhiveProfile> {
     const identities = new Map<HarnessPeer, string>();
     for (const peer of [alice, laptop, bob]) identities.set(peer, (await peer.kr.khOps.getIdentity()).agentId);
 
-    // Closing flushes each device's keyhive archive and its Repo's storage.
+    // Closing saves each device's keyhive state and what its Repo had not stored yet.
     for (const peer of [alice, laptop, bob]) await peer.close();
     const device = (peer: HarnessPeer): CapturedDevice => ({
       agentId: identities.get(peer)!,
       groupId: peer.groupId,
       linked: peer.linkedDevices(),
-      storage: [...peer.storage.store.values()]
-        .map((e) => ({ key: [...e.key], data: new Uint8Array(e.data) }))
-        .sort((x, y) => x.key.join('\x00').localeCompare(y.key.join('\x00'))),
+      storage: peer.storage.keys().map((key) => ({ key, data: new Uint8Array(peer.storage.entries.get(key)!) })),
     });
     return {
       keyhive: installedKeyhiveVersion(),
@@ -170,9 +174,24 @@ export function loadKeyhiveProfile(version: string): KeyhiveProfile {
   return binFromJson(JSON.parse(readFileSync(fixturePath(version), 'utf8')));
 }
 
-/** A storage adapter holding what a captured device stored, for `startPeer(…, { profile })`. */
-export function seedDevice(device: CapturedDevice): { storage: MemStorage; groupId: string; linked: Record<string, number> } {
+/** Storage holding what a captured device stored, for `startPeer(…, { profile })`. */
+export function seedDevice(device: CapturedDevice): { storage: DriveMemStorage; groupId: string; linked: Record<string, number> } {
+  const entries = device.storage.map(({ key, data }): [string, Uint8Array] => {
+    if (typeof key !== 'string') throw new Error('this profile is of an earlier storage generation: seedLegacyDevice');
+    return [key, data];
+  });
+  return { storage: makeDriveStorage(entries), groupId: device.groupId, linked: { ...device.linked } };
+}
+
+/**
+ * What a captured device of storage generation 2 stored, as the old storage
+ * this build finds beside its own (`startPeer(…, { legacyStorage })`).
+ */
+export function seedLegacyDevice(device: CapturedDevice): { storage: MemStorage; groupId: string } {
   const storage = makeMemStorage();
-  for (const c of device.storage) storage.store.set(c.key.join('\x00'), { key: [...c.key], data: new Uint8Array(c.data) });
-  return { storage, groupId: device.groupId, linked: { ...device.linked } };
+  for (const { key, data } of device.storage) {
+    if (typeof key === 'string') throw new Error('this profile is of the current storage generation: seedDevice');
+    storage.store.set(key.join('\x00'), { key: [...key], data: new Uint8Array(data) });
+  }
+  return { storage, groupId: device.groupId };
 }

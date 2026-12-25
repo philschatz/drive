@@ -189,7 +189,7 @@ export type WorkerToMain =
   // `richTextFields` = every marker-bearing string field of the doc (see
   // `allRichText`), each with the spans that field's markers come from.
   | { type: 'query-result'; subId: number; result: any; heads: string[]; lastModified?: number; error?: string; spans?: RichTextSpan[]; cursors?: Record<string, number | null>; richTextFields?: MarkerField[] }
-  | { type: 'update-presence'; docId: string; peers: Record<string, any> }
+  | { type: 'update-presence'; docId: string; peers: Record<string, PresencePeer<any>> }
   // Document loading progress
   | { type: 'open-doc-progress'; id: number; pct: number; message: string }
   // Validation
@@ -219,3 +219,17 @@ export type WorkerToMain =
       // link: the name the other device gave.
       deviceName?: string;
     };
+
+/**
+ * One peer on a document, as `update-presence` carries it: the peer's id (one
+ * boot of one device — peer-id.ts) and what it last said on each channel. The
+ * engine fills `value` with what it could decrypt; a peer that has been heard
+ * from but not read yet has an empty one.
+ */
+export interface PresencePeer<S = Record<string, unknown>> {
+  peerId: string;
+  /** When it last said something, and when it was last heard from at all (ms since the epoch). */
+  lastActiveAt?: number;
+  lastSeenAt?: number;
+  value: S;
+}

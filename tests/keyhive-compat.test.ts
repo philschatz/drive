@@ -1,31 +1,41 @@
 /**
- * A profile written by the keyhive this app shipped before must keep working
- * on the keyhive it ships now.
+ * What this build makes of a profile stored by an earlier keyhive.
  *
  * keyhive is pre-1.0 and changes its stored and wire formats between releases.
- * When it cannot read what the previous release wrote, that is a new storage
- * generation and a reset on every device (src/shared/keyhive-format.ts). When
- * it is meant to, this is the check: tests/fixtures/keyhive-<version>.json is
- * what three real devices stored under that version (how it was made:
- * tests/support/keyhive-profile.ts), and each test boots the current stack on
- * it — the real keyhive, bridge and Repo — and carries on.
+ * tests/fixtures/keyhive-<version>.json is what three real devices stored
+ * under that version (how it was made: tests/support/keyhive-profile.ts).
+ * There are two things a later version can owe such a profile:
+ *
+ *   - **The same storage generation** (src/shared/keyhive-format.ts): it must
+ *     keep working. Each test boots the current stack on the profile — the
+ *     real keyhive, backend and Repo — and carries on. `PROFILES` lists those
+ *     versions; the same tests also run on a profile captured from the
+ *     installed version on the spot, so that a device booting on what it
+ *     stored itself is always covered, and the capture is known to work when
+ *     the next bump needs it.
+ *   - **An earlier generation** (`EARLIER`): it cannot be read, and it must be
+ *     recognised before anything is started on the device, left byte for byte
+ *     as it was, and left behind by a reset that keeps the device's identity.
  *
  * Before the next keyhive bump, capture the version being left:
  *
  *   CAPTURE_KEYHIVE_PROFILE=1 npx jest tests/keyhive-compat.test.ts
  *
- * then bump, and add that version to PROFILES below.
+ * then bump, and add that version to PROFILES — or, if the new keyhive cannot
+ * read it, to EARLIER, with a new storage generation.
  */
 import {
   startRecordingRelay, startPeer, befriend, shareDoc, openDoc, waitFor,
   type RecordingRelay, type HarnessPeer,
 } from './support/two-peer-harness';
 import {
-  captureKeyhiveProfile, writeKeyhiveProfile, loadKeyhiveProfile, seedDevice, installedKeyhiveVersion,
+  captureKeyhiveProfile, writeKeyhiveProfile, loadKeyhiveProfile, seedDevice, seedLegacyDevice, installedKeyhiveVersion,
   type KeyhiveProfile,
 } from './support/keyhive-profile';
 import { initKeyhiveWasm } from '@automerge/automerge-repo-keyhive';
-import { inspectKeyhiveStorage } from '../src/shared/keyhive-format';
+import { inspectKeyhiveStorage, resetKeyhiveState, KeyhiveResetRequiredError } from '../src/shared/keyhive-format';
+import { loadDocFromStorage } from '../src/shared/legacy-backup';
+import { makeDriveStorage } from './support/mem-storage';
 
 initKeyhiveWasm();
 
@@ -35,8 +45,12 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const plain = (v: unknown) => JSON.parse(JSON.stringify(v));
 const headsOf = (peer: HarnessPeer, handle: any): string[] => [...peer.kr.Automerge.getHeads(handle.doc())].sort();
 
-/** Versions of keyhive whose stored profiles this build must open. */
-const PROFILES = ['0.8.0'];
+/** Versions of keyhive whose stored profiles this build must open: the ones of its own storage generation. */
+const PROFILES: string[] = [];
+/** The installed version, captured when the suite runs. */
+const INSTALLED = 'this version';
+/** Versions whose stored profiles are of an earlier storage generation (2). */
+const EARLIER = ['0.8.0', '0.9.0'];
 
 const capturing = !!process.env.CAPTURE_KEYHIVE_PROFILE;
 
@@ -49,7 +63,7 @@ const capturing = !!process.env.CAPTURE_KEYHIVE_PROFILE;
   });
 });
 
-(capturing ? describe.skip : describe).each(PROFILES)('a profile stored by keyhive %s', (version) => {
+(capturing ? describe.skip : describe).each([...PROFILES, INSTALLED])('a profile stored by keyhive %s', (version) => {
   let profile: KeyhiveProfile;
   let relay: RecordingRelay;
   let alice: HarnessPeer;
@@ -58,7 +72,7 @@ const capturing = !!process.env.CAPTURE_KEYHIVE_PROFILE;
   let carol: HarnessPeer | undefined;
 
   beforeAll(async () => {
-    profile = loadKeyhiveProfile(version);
+    profile = version === INSTALLED ? await captureKeyhiveProfile() : loadKeyhiveProfile(version);
     relay = await startRecordingRelay();
   });
 
@@ -67,9 +81,14 @@ const capturing = !!process.env.CAPTURE_KEYHIVE_PROFILE;
     await relay?.close();
   });
 
-  it('is not the version installed (else this proves nothing)', () => {
-    expect(profile.keyhive).toBe(version);
-    expect(installedKeyhiveVersion()).not.toBe(version);
+  it('was stored by the version it is filed under', () => {
+    if (version === INSTALLED) {
+      expect(profile.keyhive).toBe(installedKeyhiveVersion());
+    } else {
+      // Not the one installed, or this proves nothing.
+      expect(profile.keyhive).toBe(version);
+      expect(installedKeyhiveVersion()).not.toBe(version);
+    }
   });
 
   it('can decode every stored commit (the format of ciphertext has not changed)', async () => {
@@ -77,14 +96,14 @@ const capturing = !!process.env.CAPTURE_KEYHIVE_PROFILE;
     // moved ciphertext to a new version and stopped decoding the old one, which
     // showed only as a document that never loaded for a member added later.
     const { Encrypted } = await import('@keyhive/keyhive/slim');
-    const blobs = profile.devices.alice.storage.filter((c) => c.key[0] === 'subduction-interceptor' && c.key[1] === 'blobs');
+    const blobs = profile.devices.alice.storage.filter((c) => /\/commits\/blob\/[^/]+$/.test(c.key as string));
     expect(blobs.length).toBeGreaterThan(20);
     for (const blob of blobs) expect(() => Encrypted.fromBytes(blob.data).free()).not.toThrow();
   });
 
   it('is of the current storage generation, and boots', async () => {
     const seed = seedDevice(profile.devices.alice);
-    expect(await inspectKeyhiveStorage(seed.storage)).toEqual({ kind: 'current', marked: true });
+    expect(await inspectKeyhiveStorage(seed.storage)).toEqual({ kind: 'current' });
 
     alice = await startPeer('alice', relay.url, { profile: seed });
     const identity = await alice.kr.khOps.getIdentity();
@@ -149,15 +168,16 @@ const capturing = !!process.env.CAPTURE_KEYHIVE_PROFILE;
   it('keeps a removed member removed', async () => {
     const removed = profile.docs.removed;
     const alices = await openDoc(alice, removed.docId);
-    const bobs = await openDoc(bob!, removed.docId);
-    expect(plain(bobs.doc())).toEqual(removed.bobsContent);
-
     alices.change((d: any) => { d.log.push('alice, after the upgrade'); });
-    bobs.change((d: any) => { d.log.push('bob, after the upgrade'); });
+
+    // What bob holds of the document is ciphertext, and it opens only for a
+    // member: once he has been removed, his own stored copy does not load.
+    const bobs = bob!.kr.repo.query(removed.docId);
     await sleep(2_500);
-    expect(bobs.doc().log).not.toContain('alice, after the upgrade');
-    expect(alices.doc().log).not.toContain('bob, after the upgrade');
+    expect(bobs.state().status).not.toBe('ready');
+    expect(await bob!.kr.khOps.getMyAccess(removed.khDocId)).toBeNull();
     expect(await alice.kr.khOps.getMyAccess(removed.khDocId)).toBe('Admin');
+    expect(plain(alices.doc()).log).toEqual([...removed.content.log, 'alice, after the upgrade']);
   });
 
   it('gives a member added now the whole history, from ciphertext that keyhive stored', async () => {
@@ -191,7 +211,7 @@ const capturing = !!process.env.CAPTURE_KEYHIVE_PROFILE;
     await alice.close();
     alice = await startPeer('alice', relay.url, { reloadOf: alice });
 
-    expect(await inspectKeyhiveStorage(alice.storage)).toEqual({ kind: 'current', marked: true });
+    expect(await inspectKeyhiveStorage(alice.storage)).toEqual({ kind: 'current' });
     expect((await alice.kr.khOps.getIdentity()).agentId).toBe(profile.devices.alice.agentId);
     expect((await alice.kr.khOps.listGroupDevices()).map((d) => d.agentId).sort()).toEqual(before.devices);
     expect(plain((await openDoc(alice, profile.docs.shared.docId)).doc())).toEqual(before.shared);
@@ -203,5 +223,76 @@ const capturing = !!process.env.CAPTURE_KEYHIVE_PROFILE;
     const bobs = await openDoc(bob!, profile.docs.shared.docId);
     alices.change((d: any) => { d.log.push('alice after a reload'); });
     await waitFor(() => bobs.doc().log.includes('alice after a reload'), 'bob to have the reloaded alice\'s change');
+  });
+});
+
+describe.each(EARLIER)('a profile stored by keyhive %s, an earlier storage generation', (version) => {
+  let profile: KeyhiveProfile;
+  let relay: RecordingRelay;
+  let alice: HarnessPeer | undefined;
+
+  beforeAll(async () => {
+    profile = loadKeyhiveProfile(version);
+    relay = await startRecordingRelay();
+  });
+
+  afterAll(async () => {
+    await alice?.close();
+    await relay?.close();
+  });
+
+  it('cannot be read by this keyhive (why it is another generation)', async () => {
+    const { Archive } = await import('@keyhive/keyhive/slim');
+    const archives = profile.devices.alice.storage.filter((c) => c.key[0] === 'keyhive-db' && c.key[1] === '/archives/');
+    expect(archives.length).toBeGreaterThan(0);
+    for (const archive of archives) expect(() => new Archive(archive.data)).toThrow();
+  });
+
+  it('is recognised before anything is started, and nothing of it is touched', async () => {
+    const { storage: legacy } = seedLegacyDevice(profile.devices.alice);
+    const storage = makeDriveStorage();
+    const before = legacy.keys();
+
+    const err = await startPeer('alice', relay.url, { profile: { storage }, legacyStorage: legacy }).catch((e) => e);
+
+    expect(err).toBeInstanceOf(KeyhiveResetRequiredError);
+    expect((err as KeyhiveResetRequiredError).generation).toBe(2);
+    expect(legacy.keys()).toEqual(before);
+    // Not even a device key: a boot that got as far as making one would be a second identity.
+    expect(storage.keys()).toEqual([]);
+  });
+
+  it('after the reset the device boots as the same device, with nothing else carried over', async () => {
+    const { storage: legacy } = seedLegacyDevice(profile.devices.alice);
+    const storage = makeDriveStorage();
+    await resetKeyhiveState(storage, legacy);
+
+    alice = await startPeer('alice', relay.url, { profile: { storage }, legacyStorage: legacy });
+
+    // The same device key, so the same agentId: what device names are keyed by,
+    // and what the user's other devices know this one as.
+    expect((await alice.kr.khOps.getIdentity()).agentId).toBe(profile.devices.alice.agentId);
+    // Its group, its devices, its friend and its documents were keyhive state, which is gone.
+    expect(alice.groupId).not.toBe(profile.devices.alice.groupId);
+    expect((await alice.kr.khOps.listGroupDevices()).map((d) => d.agentId)).toEqual([profile.devices.alice.agentId]);
+    expect((await alice.kr.khOps.enumerateUserDocs()).reachableKhIds).toEqual([]);
+  });
+
+  it('still has every document\'s content in the old storage, to come back as a new document', async () => {
+    const { storage: legacy } = seedLegacyDevice(profile.devices.alice);
+    await resetKeyhiveState(makeDriveStorage(), legacy);
+
+    for (const doc of [profile.docs.shared, profile.docs.removed]) {
+      const old = await loadDocFromStorage(legacy, alice!.kr.Automerge, doc.docId);
+      expect(plain(old)).toEqual(doc.content);
+
+      // What the import does with it (engine: createKeyhiveDocHandleFromBinary):
+      // an old document has no signatures, so it cannot be imported as it is…
+      await expect(alice!.kr.importDocument(alice!.kr.Automerge.save(old))).rejects.toThrow();
+      // …and comes back by content, under a new id.
+      const restored = await alice!.kr.createDocument(plain(old));
+      expect(plain(restored.doc())).toEqual(doc.content);
+      expect(restored.documentId).not.toBe(doc.docId);
+    }
   });
 });

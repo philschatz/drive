@@ -11,10 +11,9 @@
  *   that left type/name/counts unchanged never refreshed lastUpdated. The `meta`
  *   flag opts a subscription into receiving those timestamp-only refreshes.
  *
- *   Fix 2 — a doc background-opened by a peek subscription resolves a not-yet-ready
- *   handle, so the drain's pushToSubscriptions early-returns. The handle-ready
- *   backstop only re-ran refreshSeenState, never pushToSubscriptions, so the
- *   initial summary was never delivered until some later change event.
+ *   Fix 2 — a peek subscription opens its document in the background, and the
+ *   document may not be on this device yet. The initial summary has to be
+ *   delivered when it gets here, not at some later change event.
  *
  * Harness mirrors tests/last-viewed.test.ts: in-memory kv + stubbed Automerge +
  * a hand-rolled automerge-repo handle. Query results are captured via the `post`
@@ -47,20 +46,15 @@ function makeEngine() {
 }
 
 /**
- * Minimal automerge-repo handle: mutable doc/heads, a controllable ready state
- * (whenReady resolves on becomeReady()), and a change trigger.
+ * Minimal automerge-repo handle: mutable doc/heads and a change trigger. (A
+ * handle is only ever of a document that has loaded.)
  */
-function makeHandle(opts: { ready: boolean; doc: any; heads: string[] }) {
+function makeHandle(opts: { doc: any; heads: string[] }) {
   const listeners: Record<string, Array<() => void>> = {};
-  let ready = opts.ready;
   let doc = opts.doc;
   let heads = [...opts.heads];
-  let resolveReady!: () => void;
-  const readyPromise = new Promise<void>((r) => { resolveReady = r; });
   const handle = {
     on(event: string, cb: () => void) { (listeners[event] ??= []).push(cb); },
-    isReady: () => ready,
-    whenReady: async () => { if (!ready) await readyPromise; },
     doc: () => doc,
     heads: () => [...heads],
   };
@@ -68,7 +62,6 @@ function makeHandle(opts: { ready: boolean; doc: any; heads: string[] }) {
     handle,
     setDoc(d: any) { doc = d; },
     setHeads(h: string[]) { heads = [...h]; },
-    becomeReady() { ready = true; resolveReady(); },
     fireChange() { for (const cb of listeners['change'] ?? []) cb(); },
   };
 }
@@ -81,7 +74,7 @@ describe('home summary refresh', () => {
     const history: any[] = [{ change: { time: 1000, hash: 'h1' } }];
     (engine as any).Automerge = stubAutomerge(history);
     const { handle, setDoc, setHeads, fireChange } =
-      makeHandle({ ready: true, doc: { name: 'A', count: 1 }, heads: ['h1'] });
+      makeHandle({ doc: { name: 'A', count: 1 }, heads: ['h1'] });
     (engine as any).getOrCreateEntry('d1', handle);
 
     const posts: any[] = [];
@@ -107,27 +100,29 @@ describe('home summary refresh', () => {
     expect(last.result).toEqual({ name: 'A', count: 1 });
   });
 
-  it('delivers the initial summary once a background-opened handle becomes ready (Fix 2)', async () => {
+  it('delivers the initial summary once a background-opened document arrives (Fix 2)', async () => {
     const { engine } = makeEngine();
     const history: any[] = [{ change: { time: 1000, hash: 'h1' } }];
     (engine as any).Automerge = stubAutomerge(history);
-    const { handle, becomeReady } =
-      makeHandle({ ready: false, doc: { name: 'A', count: 1 }, heads: ['h1'] });
-    // No registry entry yet → subscribeQuery background-opens via repo.find.
-    (engine as any).repo = { find: async () => handle };
+    const { handle } = makeHandle({ doc: { name: 'A', count: 1 }, heads: ['h1'] });
+    // No registry entry yet → subscribeQuery opens the document in the
+    // background, and waits for as long as it takes to get here.
+    let arrive!: () => void;
+    const arrived = new Promise<void>((r) => { arrive = r; });
+    (engine as any).repo = {};
+    (engine as any).khRepo = { openDocument: async () => { await arrived; return handle; } };
 
     const posts: any[] = [];
     await engine.subscribeQuery('d1', 1, FILTER, (m: any) => posts.push(m), true, true);
-    await tick(); // getOrLoadHandle().then(getOrCreateEntry) runs; handle not ready yet
+    await tick();
 
-    // The drain's push early-returns on the not-ready handle — nothing delivered.
+    // Not here yet — nothing to deliver, and nothing made up.
     expect(posts).toHaveLength(0);
 
-    becomeReady();
+    arrive();
     await tick();
     await tick();
 
-    // Once ready, the backstop pushes the current summary (bug: only seen-state ran).
     expect(posts.length).toBeGreaterThanOrEqual(1);
     const last = posts[posts.length - 1];
     expect(last.result).toEqual({ name: 'A', count: 1 });

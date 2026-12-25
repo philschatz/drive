@@ -14,7 +14,7 @@ import type { EngineCore } from './drive-engine';
 import type { MainToWorker } from './worker-protocol';
 import { errMsg, bytesToBase64 } from './keyhive-ops';
 import { createLogger } from './logger';
-import { newestPeerPerAgent } from './peer-id';
+import { newestPeerPerAgent, presencePeerId } from './peer-id';
 
 const log = createLogger('engine');
 
@@ -27,9 +27,18 @@ export interface PresenceCiphertext {
   epoch: string;
 }
 
+/**
+ * The key automerge-repo's Presence wraps its messages under
+ * (`PRESENCE_MESSAGE_MARKER`, which the package does not export). Used for the
+ * one message this module sends past the class — see `announcePresence`.
+ * Pinned against the installed package in tests/presence-announce.test.ts.
+ */
+export const PRESENCE_MESSAGE_MARKER = '__presence';
+
 /** Live presence for one doc (replaces the six DocEntry fields the core used to carry). */
 export interface PresenceEntry {
   presence: any;
+  handle: any;                               // the document handle presence is broadcast on
   doc: any;                                  // the keyhive Document presence encrypts against
   desired: Record<string, unknown>;          // current broadcast state (what we want the peers to see)
   send: () => Promise<boolean>;              // snapshot flusher (decrypt + emit update-presence)
@@ -333,11 +342,25 @@ export function EnginePresence<C extends EngineCtor>(Base: C):
       // A new key epoch (including our very first send) means the peers need a
       // key operation before they can read what we just sent — and the
       // cyphertext is ALREADY on the wire, because presence.broadcast goes out
-      // immediately while the bridge holds a new op behind a 1s debounce before
-      // syncing it. Pushing the sync now makes the key race the cyphertext
-      // instead of trailing it by a second.
-      if (newEpoch) this.khIntegration?.networkAdapter?.syncKeyhive?.();
+      // immediately while keyhive's own sync runs on its interval. Pushing the
+      // sync now makes the key race the cyphertext instead of trailing it.
+      if (newEpoch) this.khRepo?.syncKeyhive();
       return allOk;
+    }
+
+    /**
+     * Say who we are to everyone on the document: a snapshot of what we have
+     * out. A peer answers one by sending its channels again (the 'snapshot'
+     * handler in trySetupPresence). The Presence class sends this by itself
+     * when it first hears from a peer; this is the retry's way to ask again,
+     * which the class has no method for.
+     */
+    private announcePresence(entry: PresenceEntry): void {
+      try {
+        entry.handle.broadcast({ [PRESENCE_MESSAGE_MARKER]: { type: 'snapshot', state: entry.presence.getLocalState() } });
+      } catch (err) {
+        log.debug('presence announce failed:', errMsg(err));
+      }
     }
 
     /**
@@ -367,12 +390,12 @@ export function EnginePresence<C extends EngineCtor>(Base: C):
         entry.retry = null;
         if (!entry.presence) return;
         entry.retryAttempt++;
-        this.khIntegration?.networkAdapter?.syncKeyhive?.();
+        this.khRepo?.syncKeyhive();
         const outOk = await this.flushPresenceOut(entry, { resend: false });
         // send() schedules the next round itself when a peer is still unreadable.
         const inOk = entry.send ? await entry.send() : true;
         if (outOk && inOk) { entry.retryAttempt = 0; return; }
-        if (entry.needAnnounce || entry.retryAttempt >= 2) (entry.presence as any)?.broadcastLocalState?.();
+        if (entry.needAnnounce || entry.retryAttempt >= 2) this.announcePresence(entry);
         this.schedulePresenceRetry(entry);
       }, delay);
       if (typeof timer?.unref === 'function') timer.unref();
@@ -425,10 +448,9 @@ export function EnginePresence<C extends EngineCtor>(Base: C):
       if (!doc) return false;
 
       const presence = new this.PresenceClass({ handle });
-      // Library pruning is disabled (peerTtlMs = MAX_SAFE_INTEGER): its heartbeat
-      // handler (markSeen) bumps lastUpdateAt while prune() filters on
-      // lastActiveAt, so it drops idle-but-heartbeating peers. Liveness is
-      // tracked here instead, via lastSeen below.
+      // The library's own pruning is not used (peerTtlMs = MAX_SAFE_INTEGER):
+      // who is shown is decided here, from lastSeen below, against a stale
+      // window the page can see and a test can shorten.
       presence.start({
         initialState: {},
         heartbeatMs: PRESENCE_HEARTBEAT_MS,
@@ -447,16 +469,24 @@ export function EnginePresence<C extends EngineCtor>(Base: C):
       const lastSeen = new Map<string, number>();
       let lastEmittedFresh = new Set<string>();
       const sendPresence = async (): Promise<boolean> => {
-        const raw = presence.getPeerStates().value;
+        // What the class holds, by peerId. It keys its entries by (signing
+        // device, claimed origin); one whose claim does not hold is nobody.
+        const states = new Map<string, any>();
+        for (const st of Object.values<any>(presence.getPeerStates().value)) {
+          const peerId = presencePeerId(st);
+          if (peerId) states.set(peerId, st);
+        }
         const fresh = visiblePresencePeerIds(lastSeen, Date.now());
         const peers: Record<string, any> = {};
         let allOk = true;
         let needAnnounce = false;
-        for (const [peerId, st] of Object.entries<any>(raw)) {
-          if (!fresh.has(peerId)) continue; // stale or superseded — hide and skip decrypt work
+        // Stale or superseded peers are hidden, and no decrypt work is done for them.
+        for (const peerId of fresh) {
+          const st = states.get(peerId);
           const value: Record<string, unknown> = {};
-          // Nothing received from this peer yet (only its heartbeat): no key
-          // would help — it has to send its channels again.
+          // Nothing received from this peer yet (only its heartbeat, which the
+          // class keeps no entry for): no key would help — it has to send its
+          // channels again.
           if (Object.keys(st?.value ?? {}).length === 0) needAnnounce = true;
           for (const [ch, enc] of Object.entries<any>(st?.value ?? {})) {
             try { value[ch] = await this.decryptPresenceValue(doc, enc as Uint8Array); }
@@ -468,8 +498,7 @@ export function EnginePresence<C extends EngineCtor>(Base: C):
           // A fresh peer with no readable state — nothing received yet, or
           // nothing we could decrypt — needs the retry loop's re-announce.
           if (Object.keys(value).length === 0) allOk = false;
-          // A heartbeat-first entry has no peerId of its own; the map key fills it in.
-          peers[peerId] = { peerId, ...st, value };
+          peers[peerId] = { peerId, lastActiveAt: st?.lastActiveAt, lastSeenAt: st?.lastSeenAt, value };
         }
         lastEmittedFresh = fresh;
         entry.needAnnounce = needAnnounce;
@@ -477,11 +506,24 @@ export function EnginePresence<C extends EngineCtor>(Base: C):
         if (!allOk) this.schedulePresenceRetry(entry);
         return allOk;
       };
-      const entry: PresenceEntry = { presence, doc, desired, send: sendPresence, outbox: newPresenceOutbox(), needAnnounce: false, retry: null, retryAttempt: 0, liveness: null };
+      const entry: PresenceEntry = { presence, handle, doc, desired, send: sendPresence, outbox: newPresenceOutbox(), needAnnounce: false, retry: null, retryAttempt: 0, liveness: null };
       this.presenceByDoc.set(docId, entry);
-      presence.on('update', (e: any) => { lastSeen.set(e.peerId, Date.now()); void sendPresence(); });
+      // Every event names its sender twice; `heard` is the peerId, once the two agree.
+      const heard = (e: any): string | null => {
+        const peerId = presencePeerId(e);
+        if (!peerId) log.debug('presence from a sender that is not the device it names; ignored');
+        return peerId;
+      };
+      presence.on('update', (e: any) => {
+        const peerId = heard(e);
+        if (!peerId) return;
+        lastSeen.set(peerId, Date.now());
+        void sendPresence();
+      });
       presence.on('snapshot', (e: any) => {
-        lastSeen.set(e.peerId, Date.now());
+        const peerId = heard(e);
+        if (!peerId) return;
+        lastSeen.set(peerId, Date.now());
         // A snapshot is an announce: the sender either just started (its
         // Presence.start broadcast, possibly after a reload) or has none of our
         // channels and is asking for them (see schedulePresenceRetry). Respond
@@ -491,10 +533,17 @@ export function EnginePresence<C extends EngineCtor>(Base: C):
         void this.flushPresenceOut(entry);
         void sendPresence();
       });
-      presence.on('goodbye', (e: any) => { lastSeen.delete(e.peerId); void sendPresence(); });
+      presence.on('goodbye', (e: any) => {
+        const peerId = heard(e);
+        if (!peerId) return;
+        lastSeen.delete(peerId);
+        void sendPresence();
+      });
       presence.on('heartbeat', (e: any) => {
-        const wasFresh = lastEmittedFresh.has(e.peerId);
-        lastSeen.set(e.peerId, Date.now());
+        const peerId = heard(e);
+        if (!peerId) return;
+        const wasFresh = lastEmittedFresh.has(peerId);
+        lastSeen.set(peerId, Date.now());
         // Steady-state heartbeats only bump lastSeen; re-emit just for a peer
         // that was hidden (new, or returning after going stale).
         if (!wasFresh) void sendPresence();
@@ -526,8 +575,8 @@ export function EnginePresence<C extends EngineCtor>(Base: C):
       }
 
       if (msg.type === 'subscribe-presence') {
-        // On a cold worker the doc handle / keyhive doc may not be ready yet
-        // (repo.find can throw before the first sync), so keep retrying until
+        // On a cold worker the document / keyhive doc may not be here yet
+        // (repo.find rejects until it is), so keep retrying until
         // setup succeeds or the doc is unsubscribed — a one-shot attempt left
         // presence permanently dead for pages loaded directly on an editor URL.
         if (this.presencePending.has(msg.docId)) return; // already being established

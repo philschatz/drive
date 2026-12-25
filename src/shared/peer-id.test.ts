@@ -1,4 +1,4 @@
-import { agentIdOfPeerId, newestPeerPerAgent } from './peer-id';
+import { agentIdOfPeerId, newestPeerPerAgent, presencePeerId } from './peer-id';
 
 const KEY = 'tUakwkAvGgclyhSdcw0sPKbDexSAguoN204IoFttT9M=';
 
@@ -45,5 +45,30 @@ describe('newestPeerPerAgent', () => {
   it('is a no-op when every device has a single peerId', () => {
     const lastSeen = new Map([['A=-drive', 1], ['B=-drive', 2]]);
     expect([...newestPeerPerAgent(lastSeen.keys(), lastSeen)].sort()).toEqual(['A=-drive', 'B=-drive']);
+  });
+});
+
+describe('presencePeerId', () => {
+  // The hex of KEY's 32 bytes: what the link reports as a presence message's signer.
+  const KEY_HEX = Buffer.from(KEY, 'base64').toString('hex');
+
+  it('is the claimed peerId when its device key is the one that signed', () => {
+    expect(presencePeerId({ senderId: KEY_HEX, originId: `${KEY}-drive-e74z497r` })).toBe(`${KEY}-drive-e74z497r`);
+    expect(presencePeerId({ senderId: KEY_HEX.toUpperCase(), originId: `${KEY}-drive-e74z497r` })).toBe(`${KEY}-drive-e74z497r`);
+  });
+
+  it('is null for a peerId that names another device than the signer', () => {
+    // `originId` is whatever the sender put in the message. A member of the
+    // document could put a friend's peerId there to show up as that friend.
+    const other = Buffer.alloc(32, 7).toString('base64');
+    expect(presencePeerId({ senderId: KEY_HEX, originId: `${other}-drive-aaaaaaaa` })).toBeNull();
+  });
+
+  it('is null when either half is missing or malformed', () => {
+    expect(presencePeerId({ senderId: KEY_HEX })).toBeNull();
+    expect(presencePeerId({ originId: `${KEY}-drive-e74z497r` })).toBeNull();
+    expect(presencePeerId({ senderId: KEY, originId: `${KEY}-drive-e74z497r` })).toBeNull(); // base64, not hex
+    expect(presencePeerId({ senderId: KEY_HEX.slice(2), originId: `${KEY}-drive-e74z497r` })).toBeNull();
+    expect(presencePeerId({ senderId: 7, originId: {} })).toBeNull();
   });
 });
