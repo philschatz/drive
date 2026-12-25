@@ -247,6 +247,11 @@ export class EngineCore {
     return await this.khRepo!.createDocument(initialJson);
   }
 
+  /** The content of a saved document, signed or not (KeyhiveRepo.readSaved). */
+  private readSaved(binary: Uint8Array): any {
+    return this.khRepo ? this.khRepo.readSaved(binary) : this.Automerge.load(binary);
+  }
+
   /**
    * Create a document from a lossless binary (an Automerge.save payload).
    *
@@ -264,7 +269,7 @@ export class EngineCore {
     } catch (err) {
       log.debug('not importable with its history; copying its content instead:', errMsg(err));
     }
-    const loaded = this.Automerge.load(binary);
+    const loaded = this.readSaved(binary);
     const handle = await this.khRepo!.createDocument();
     await this.whenStored(handle.documentId,
       handle.change((d: any) => syncToTarget(d, loaded, richTextAwareStringSync(this.Automerge, loaded))));
@@ -448,6 +453,19 @@ export class EngineCore {
 
   // ── Backup (tiers) ──────────────────────────────────────────────────────────
   /**
+   * A document as a backup should save it. A change is signed a moment after
+   * it is made, and until then `Automerge.save` leaves it out; so when the
+   * last change is that new, wait for it. Should it stay unsigned — the wait is
+   * bounded — the backup holds a copy of the content instead (saveForBackup).
+   */
+  private async signedDoc(docId: string, handle: any): Promise<any> {
+    const doc = handle.doc();
+    if (!doc || !this.repo?.flush || !this.Automerge.hasUnpublishedChanges?.(doc)) return doc;
+    await this.whenStored(docId, this.repo.flush([docId])).catch(() => {});
+    return handle.doc();
+  }
+
+  /**
    * Assemble a backup payload for the requested tiers. Runs inside the engine so
    * the full document states never cross to the main thread (only the assembled
    * payload does).
@@ -490,7 +508,7 @@ export class EngineCore {
       for (const entry of list) {
         try {
           const handle = await this.getOrLoadHandle(entry.id);
-          const doc = handle.doc();
+          const doc = await this.signedDoc(entry.id, handle);
           if (!doc) throw new Error('Document not ready');
           docs.push(buildBackupDocEntry(this.Automerge, doc, entry));
         } catch (err) {
@@ -543,7 +561,7 @@ export class EngineCore {
           if (bin instanceof Uint8Array) {
             // Lossless binary (Automerge.save) — preserves Peritext markup the
             // JSON projection would drop.
-            const loaded = this.Automerge.load(bin);
+            const loaded = this.readSaved(bin);
             const errors = validateDocument(loaded);
             if (errors.length) {
               skipped.push(label);

@@ -50,7 +50,7 @@
  * natively (src/cli/keyhive-node-shim.ts).
  */
 import { Encoder, decode } from 'cbor-x';
-import { KeyhiveOps } from './keyhive-ops';
+import { KeyhiveOps, errMsg } from './keyhive-ops';
 import type { RelatedDevice } from './keyhive-types';
 import { agentIdOfPeerId } from './peer-id';
 import { RELAY_PEER_ID } from './relay-identity';
@@ -223,6 +223,13 @@ export interface KeyhiveRepo {
    * copied into a new document instead).
    */
   importDocument: (binary: Uint8Array) => Promise<any>;
+  /**
+   * The content of an `Automerge.save()` binary, to look at: nothing is stored
+   * and no document is created. Takes a signed binary (what this build saves;
+   * a plain `Automerge.load` refuses one) as well as one from before documents
+   * were signed. Throws for bytes that are neither.
+   */
+  readSaved: (binary: Uint8Array) => any;
   /**
    * The handle of a document, once it is readable here. Unlike `repo.find`,
    * "nothing has it right now" is not an answer: this goes on waiting — for the
@@ -687,6 +694,19 @@ export async function createKeyhiveRepo(opts: CreateKeyhiveRepoOptions): Promise
   const createDocument = (initialValue?: unknown): Promise<any> =>
     coRooted(() => (initialValue === undefined ? repo.create() : repo.create(initialValue)));
   const importDocument = (binary: Uint8Array): Promise<any> => coRooted(() => repo.import(binary));
+  // Loading a signed binary needs an author to load it as; the signatures in
+  // it are checked whoever that is. This device's key is the one at hand.
+  const readSaved = (binary: Uint8Array): any => {
+    try {
+      return Automerge.load(binary);
+    } catch (unsigned) {
+      try {
+        return Automerge.load(binary, { attested: true, author: bytesToHex(deviceKey) });
+      } catch (signed) {
+        throw new Error(`not a saved document (${errMsg(signed)}; read as an unsigned one: ${errMsg(unsigned)})`);
+      }
+    }
+  };
 
   const openDocument = (docId: string, signal?: AbortSignal): Promise<any> => new Promise((resolve, reject) => {
     if (signal?.aborted) { reject(signal.reason); return; }
@@ -792,7 +812,7 @@ export async function createKeyhiveRepo(opts: CreateKeyhiveRepoOptions): Promise
   return {
     repo, khOps, peerId, bridge: KH, Automerge, Presence,
     decodeHeads: (heads: string[]) => repoModule.decodeHeads(heads),
-    amDocIdFromBytes, khDocIdFromAm, createDocument, importDocument, openDocument,
+    amDocIdFromBytes, khDocIdFromAm, createDocument, importDocument, readSaved, openDocument,
     syncKeyhive: () => { if (!closed) backend.syncKeyhive(); },
     flush: async (docIds?: string[]) => {
       await local.queue.run(() => local.persist());

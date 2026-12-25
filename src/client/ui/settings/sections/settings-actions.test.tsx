@@ -65,6 +65,7 @@ jest.mock('@/components/ui/sheet', () => ({
 
 import { StorageSettings } from './StorageSettings';
 import { BackupSettings } from './BackupSettings';
+import { KEYHIVE_STORAGE_GENERATION } from '../../../../shared/keyhive-format';
 
 beforeEach(() => {
   mockReachable = null;
@@ -236,11 +237,40 @@ describe('BackupSettings', () => {
     render(<BackupSettings />);
     fireEvent.click(screen.getByTestId('backup-import'));
     selectFile(capturedInputs[0], JSON.stringify({
-      format: 'drive-backup', version: 1, kind: 'snapshot', exportedAt: 'x', docs: [], keyhive: 2,
+      format: 'drive-backup', version: 1, kind: 'snapshot', exportedAt: 'x', docs: [], keyhive: KEYHIVE_STORAGE_GENERATION,
       settings: { friends: { ['A'.repeat(43) + '=']: 'Alice' } },
     }));
     await screen.findByTestId('confirm-backup-snapshot-import');
     expect(screen.queryByTestId('backup-import-stale-friends')).toBeNull();
+    expect(screen.queryByTestId('backup-import-older')).toBeNull();
+  });
+
+  it('says that an older snapshot comes back without version history', async () => {
+    captureFileInput();
+    render(<BackupSettings />);
+    fireEvent.click(screen.getByTestId('backup-import'));
+    selectFile(capturedInputs[0], JSON.stringify({
+      format: 'drive-backup', version: 1, kind: 'snapshot', exportedAt: 'x', docs: [],
+      keyhive: KEYHIVE_STORAGE_GENERATION - 1,
+    }));
+    await screen.findByTestId('confirm-backup-snapshot-import');
+    expect(screen.getByTestId('backup-import-older').textContent).toMatch(/without their version history/);
+    expect(screen.queryByTestId('backup-import-stale-friends')).toBeNull();
+  });
+
+  it('offers an older FULL backup as documents, not as a device to replace this one', async () => {
+    // The engine imports its documents (importOlderFullBackup): nothing here is
+    // replaced, so the destructive "replaces ALL local data" prompt would be a lie.
+    captureFileInput();
+    render(<BackupSettings />);
+    fireEvent.click(screen.getByTestId('backup-import'));
+    selectFile(capturedInputs[0], JSON.stringify({
+      format: 'drive-backup', version: 1, kind: 'full', exportedAt: 'x', kv: [], storage: [],
+    }));
+    const sheet = await screen.findByTestId('confirm-backup-snapshot-import');
+    expect(screen.queryByTestId('confirm-backup-full-import')).toBeNull();
+    expect(sheet.textContent).toMatch(/can't be put back as it was/);
+    expect(sheet.textContent).toMatch(/new documents/);
   });
 
   it('confirms the full export (it contains keys) before exporting', async () => {
@@ -276,7 +306,7 @@ describe('BackupSettings', () => {
     render(<BackupSettings />);
     fireEvent.click(screen.getByTestId('backup-import'));
     selectFile(capturedInputs[0], JSON.stringify({
-      format: 'drive-backup', version: 1, kind: 'full', exportedAt: 'x',
+      format: 'drive-backup', version: 1, kind: 'full', exportedAt: 'x', keyhive: KEYHIVE_STORAGE_GENERATION,
     }));
 
     expect(await screen.findByTestId('confirm-backup-full-import')).toBeDefined();

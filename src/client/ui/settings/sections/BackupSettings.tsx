@@ -100,7 +100,11 @@ export function BackupSettings() {
         const parsed = parseBackup(await file.text());
         if (parsed.kind === 'invalid') throw new Error(parsed.error);
 
-        const ok = parsed.kind === 'full'
+        // A backup from an earlier storage generation (keyhive-format.ts) names
+        // documents and user groups that no longer exist. Its documents are
+        // recreated; a full one can no longer be put back as the device it was.
+        const older = (parsed.payload.keyhive ?? 1) !== KEYHIVE_STORAGE_GENERATION;
+        const ok = parsed.kind === 'full' && !older
           ? await confirm({
               title: 'Restore full device backup?',
               body: <p>Replaces ALL local data — your keys, documents, and settings — with the backup's contents, then reloads.</p>,
@@ -114,12 +118,19 @@ export function BackupSettings() {
               body: (
                 <>
                   <p>Recreates your documents and merges your settings. This device's identity is kept; on a fresh device a new user group is created.</p>
-                  {/* A backup from before a keyhive reset names friends by ids
-                      that no longer exist; the engine drops them. Say so BEFORE
-                      the restore — it reloads the page, so nothing shown after
-                      it would be seen. */}
-                  {(parsed.payload.keyhive ?? 1) !== KEYHIVE_STORAGE_GENERATION
-                    && Object.keys(parsed.payload.settings?.friends ?? {}).length > 0 && (
+                  {/* Said BEFORE the restore: it reloads the page, so nothing
+                      shown after it would be seen. */}
+                  {older && (
+                    <p className="mt-2" data-testid="backup-import-older">
+                      {parsed.kind === 'full'
+                        ? 'This full device backup is from before this device was reset, so it can\'t be put back as it was. '
+                        : 'This backup is from before this device was reset. '}
+                      Its documents come back as new documents, without their version history.
+                    </p>
+                  )}
+                  {/* Its friends are named by ids that no longer exist; the
+                      engine drops them. */}
+                  {older && Object.keys(parsed.payload.settings?.friends ?? {}).length > 0 && (
                     <p className="mt-2" data-testid="backup-import-stale-friends">
                       This backup is from before this device was reset, so its friends list
                       can't be restored. Add your friends again afterwards.

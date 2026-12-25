@@ -17,10 +17,30 @@
  */
 import type { BackupDocEntry, BackupPayload, BackupSettings } from './backup';
 import { spansToMarkdown } from './rich-text-markdown';
+import { richTextAwareStringSync } from './rich-text-ops';
+import { syncToTarget } from './sync-to-target';
 import type { LegacyStorage } from './legacy-storage';
 
 /** The slice of the old storage (legacy-storage.ts) needed to read documents. */
 export type DocChunkStorage = Pick<LegacyStorage, 'loadRange'>;
+
+/**
+ * `Automerge.save` for a backup.
+ *
+ * A document is signed from storage generation 3 on, and a change that has not
+ * been signed yet — it is still being stored, or is waiting for a key to be
+ * encrypted under — is not in what `save` writes. Rather than a file that
+ * lacks, without saying so, something that was on screen, such a document is
+ * saved as an unsigned copy of its content: everything in it, rich text
+ * included, without its history.
+ */
+export function saveForBackup(Automerge: any, doc: any): Uint8Array {
+  if (!Automerge.hasUnpublishedChanges?.(doc)) return Automerge.save(doc);
+  const copy = Automerge.change(Automerge.init(), (d: any) => {
+    syncToTarget(d, doc, richTextAwareStringSync(Automerge, doc));
+  });
+  return Automerge.save(copy);
+}
 
 /**
  * One backup entry for a materialized document: the lossless binary, plus the
@@ -33,7 +53,7 @@ export function buildBackupDocEntry(
   entry: { type?: string; name?: string },
 ): BackupDocEntry {
   const item: BackupDocEntry = {
-    bin: Automerge.save(doc),
+    bin: saveForBackup(Automerge, doc),
     metadata: entry.type || entry.name ? { type: entry.type, name: entry.name } : undefined,
   };
   if (doc['@type'] === 'Sentences') {
