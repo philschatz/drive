@@ -234,8 +234,9 @@ export interface KeyhiveRepo {
    * The handle of a document, once it is readable here. Unlike `repo.find`,
    * "nothing has it right now" is not an answer: this goes on waiting — for the
    * peer that has it to be linked, or for the key that opens it to arrive —
-   * until `signal` aborts. Rejects when the document was deleted here or its
-   * storage failed.
+   * until `signal` aborts. Rejects when the document is deleted here while it
+   * is waited for, or its storage failed. (One deleted here earlier is simply
+   * not here: the Repo does not remember a deletion.)
    */
   openDocument: (docId: string, signal?: AbortSignal) => Promise<any>;
   /** Start a full keyhive sync round with every linked peer now. */
