@@ -1,0 +1,77 @@
+# Codebase
+
+### Directory Layout
+
+Each top-level directory under `src/` is one program or one runtime, and the boundaries between them are enforced by `tests/layering.test.ts` — not just convention.
+
+**Node programs** (three separate entry points, no shared process):
+
+- `src/relay/` — the stateless WebSocket relay (`relay.ts`), the production SPA host (`serve.ts`), and the Vite dev plugin that embeds the relay in the dev server (`relay-plugin.ts`)
+- `src/bitrot-caldav/` — the CalDAV bridge: RFC 4791 handler, `/dav` + `/admin` routes, and the ICS↔JMAP `parser.ts` / `serializer.ts`. Depends on `src/relay` (it embeds one) and on `src/cli` (the Node WASM bootstrap, `keyhive-node-shim.ts`)
+- `src/cli/` — the headless drive peer: `cli.ts` (accept-invite, list/show/diff, and `sync`, the reference long-running loop) over `headless.ts`, the importable engine bootstrap (data dir, relay + WebRTC wiring; no import-time side effects). The scripts repo's drive-sync service (`../scripts/services/drive-sync/`) runs its own sync program on `headless.ts` — keep its exports stable. Also here: the JSON-file KVStore, the Node WASM bootstrap (`keyhive-node-shim.ts` — it initialises subduction; keyhive needs nothing), and the Node half of the WebRTC upgrade (`webrtc-node-bridge.ts` + the werift driver `werift-rtc.ts`)
+
+**Browser** (`src/client/`) — split by *thread*, because the two halves cannot import each other:
+
+- `src/client/ui/` — everything Preact/DOM. `main.tsx`, `App.tsx`, `worker-api.ts` (the main thread's handle on the worker), `tab-transport.ts`/`tab-router.ts`/`multi-tab.ts` (the cross-tab layer — see Tabs & the single engine), `webrtc-bridge.ts`, and the feature dirs: `doc-plugins/` (`calendar/`, `tasks/`, `datagrid/`, `counters/`, `sentences/`, `kitchen/`, `timeline/`, `practice/` + the registry `index.ts`/`types.ts`), `home/`, `source/`, `friends/`, `sharing/`, `settings/`, `debug/`, `components/`, `lib/`, and `common/` (shared UI hooks + components)
+- `src/client/worker/` — the Web Worker: `automerge-worker.ts` and the things only it loads (`idb-kvstore.ts`)
+- `src/client/shared/` — the small set of modules genuinely used by *both* threads: `idb-storage.ts`, `worker-client.ts`, `tab-channel.ts`
+- `src/client/assets/` — `globals.css` and `public/` (favicon, PWA icons). `index.html` stays at `src/client/` because it is Vite's root entry
+- `src/client/tests-pw/` — Playwright E2E (editor UI specs + two-peer sync harness)
+
+**Portable** (`src/shared/`) — code with no DOM and no Preact, imported by the browser *and* the Node programs: `drive-engine.ts`, `keyhive-repo.ts`/`keyhive-ops.ts`, `jq.ts`, `worker-protocol.ts`, `schemas/`, the WebRTC upgrade stack (`webrtc-relay-adapter.ts`, `webrtc-bridge-core.ts`, `webrtc-chunk.ts`, `ice-config.ts` — see Sync & Networking), the secure channel between devices (`secure-channel.ts`), encrypted document sync (`subduction-links.ts`, `subduction-interceptor.ts`, `subduction-policy.ts`, `subduction-scope.ts`, `subduction-storage-guard.ts`, `subduction-signer.ts`, `keyhive-only-adapter.ts` — see Sync & Networking), the overlay-frame plumbing (`relay-overlay.ts`), the Timeline's date reasoning (`timeline/` — see Timeline), the Practice type's scoring and question choice (`practice/` — see Practice), and the small utilities. `tests/` holds the repo-root Jest suites.
+
+**The one rule that matters:** `src/shared/**` must never import from `src/client/**`, and `src/client/ui` and `src/client/worker` must never import each other — including type-only imports, which are invisible at runtime and so would never fail loudly. Anything two of them need goes in `src/client/shared` (browser APIs allowed) or `src/shared` (portable). Adding a doc type means a `plugin.tsx` in `ui/doc-plugins/<type>/` plus a schema core in `src/shared/schemas/`, each registered in its list (`DOC_PLUGINS` in `doc-plugins/index.ts`, `SCHEMA_PLUGINS` in `schemas/index.ts` — `doc-plugins.test.tsx` fails if they drift).
+
+**Importing files.** A plugin may declare `importers` (`DocImporter` in `doc-plugins/types.ts`): file formats that become a new document of its type — Calendar `.ics`, DataGrid `.xlsx`/`.csv`, Sentences `.md`. Home lists them with the one importer no type owns, whole-document `.json`, in `home/importers.ts` (`allImporters()`), and that list is its Create-sheet rows, its file picker and the formats it takes when files are dropped anywhere on the page (`common/use-file-drop.ts`; dropped folders are walked). So a new importer needs no change to Home. A file goes to the importer claiming its extension, else its MIME type; `doc-plugins.test.tsx` fails if two claim the same extension. plugin.tsx is in the main chunk, so an importer loads its parser with a dynamic `import()`.
+
+### Two TypeScript Projects
+
+- **`tsconfig.json`** — Node side (`src/relay/`, `src/bitrot-caldav/`, `src/cli/`), CommonJS, compiles to `dist/`
+- **`tsconfig.client.json`** — Frontend (`src/client/` + `src/shared/`), ESNext modules, noEmit (Vite handles bundling)
+
+### Frontend Stack
+
+- **Preact** (not React) with `@preact/preset-vite` for JSX. Radix UI components work via preact/compat aliases.
+- **Tailwind CSS v4** via `@tailwindcss/vite` plugin. Theme tokens in `src/client/assets/globals.css`.
+- **schedule-x** for calendar rendering. It uses `@preact/signals` internally — `vite.config.ts` has `resolve.dedupe` to prevent duplicate Preact/signals instances.
+- **Automerge WASM** is base64-inlined into the bundle via a custom Vite plugin (hence the 5MB+ chunk size).
+
+**Versions held back on purpose** (tried 2026-12-24; re-check the reason before bumping):
+
+- `hyperformula` stays on 3.x. 4.0 is under a proprietary licence: the `gpl-v3` key the DataGrid passes is invalid there and every function returns `#LIC!`. 3.x remains GPLv3.
+- `preact` stays on 10 and `temporal-polyfill` on exactly 0.3.2: schedule-x names both as peers (`preact ^10`, `temporal-polyfill 0.3.2`), so they move when it does. preact 11 also fails the client type-check (a component may no longer return `ComponentChildren`) and most of the jsdom suites.
+- `typescript` stays on 6. 7 has no JS API for `ts-node` to load (every Node entry point runs on it, the scripts repo's included), `ts-jest` does not accept it, and it drops `moduleResolution: node10` and `baseUrl` from `tsconfig.json`.
+- keyhive and the automerge packages: see Keyhive.
+
+`commander` and `@noble/curves` are ESM-only and reach the Node programs through `require`, which needs Node >= 22.12 wherever those run.
+
+### Document Design Principles
+
+Documents follow JSCalendar (RFC 8984) with modifications for CRDT collaboration:
+
+- **Maps over Arrays**: Events, tasks, rows are `Record<string, Item>` for conflict-free concurrent edits
+- **No stored IDs**: Document identity comes from the Automerge repo handle, not a field in the document
+- **Single recurrence rule** per event (not an array) since editors don't support multiple
+- **`@type` discriminator**: Each document has an `"@type"` (`"Calendar"`, `"TaskList"`, `"DataGrid"`, `"Calendar+Counters"`, `"Sentences"`, `"Kitchen"`, `"Calendar+Timeline"`, `"Practice"`) for schema dispatch. A `Calendar+…` type keeps its items as JSCalendar Events under `events`, so All Calendars renders it too
+
+### Schema Validation
+
+`src/shared/schemas/core.ts` defines a functional DSL for schema validation: `str()`, `num()`, `bool()`, `obj()`, `record()`, `union()`, `arr()`. Each document type has a schema definition and dependency checker in its own file under `schemas/`. Validators return `ValidationError[]` with paths and messages.
+
+### Routing
+
+`src/client/ui/App.tsx` defines hash routes via preact-router (custom `hashHistory`). Document URLs are **type-free**: `#/d/<docId>` for every doc type — the document's `@type` selects the view (see `DocRoute`), never the URL.
+
+- `#/` → Home (document list)
+- `#/d/:docId` → the editor for that document's `@type`
+- `#/d/:docId/share` → Sharing screen (members, roles, invites)
+- `#/source/:docId` → Raw JSON document inspector
+- `#/settings`, `#/friends`, `#/add-friend/:token`, `#/link-device/:token` (a rendezvous `r.<id>.<key>` token — the contact bundle never rides the URL)
+
+Routes are ranked by segment specificity, not JSX order, so the static `/d/:docId/share` wins over `DocRoute`'s `/d/:docId/:rest*`. Build doc URLs with the helpers in `src/client/ui/common/doc-urls.ts` (`docUrl`, `shareUrl`, `sourceUrl`) rather than string concatenation.
+
+**Transient state never goes in the URL.** `<rest>` carries only real navigation (e.g. the DataGrid's `sheets/<sheetId>`, pushed via `pushDocHash` so Back moves between sheets). The focused field / selected cell is broadcast as presence (`useFocusPath`, and `PropertySheet` for an item editor) and is deliberately *not* mirrored into the hash.
+
+### CalDAV
+
+The backend implements CalDAV (RFC 4791) at `/dav/`. `src/bitrot-caldav/parser.ts` converts ICS→JMAP and `src/bitrot-caldav/serializer.ts` converts JMAP→ICS, enabling standard calendar clients to sync.

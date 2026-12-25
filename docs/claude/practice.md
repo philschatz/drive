@@ -1,0 +1,14 @@
+# Practice
+
+### Practice
+
+Multiple-choice practice by skill (`@type: 'Practice'`): a bank of question sets tagged with the skills they test, and the log of one learner's answers. It opens on its Skills tab; Practice, Diagnostic and Review are the three ways of being asked.
+
+- **Two halves with different lives** (`src/shared/schemas/practice.ts`). The BANK (`bank`, `skills`, `traps`, `sets`) is written by an import in one change and replaced whole by the next. The LOG (`attempts`, `flagged`) grows by one small change per answer. An attempt stores the choice made, not whether it was right, so an import that corrects an answer key re-scores the past.
+- **Nothing derived is stored.** Mastery per skill, the traps you fall for, the diagnostic's progress and the next question are all computed from the log (`src/shared/practice/logic.ts`, pure and seeded). A flagged question leaves the scores.
+- **No collaborative strings in the bank or the log.** Bank text is Automerge `ImmutableString`s — a 400-question bank loads in 58 ms that way against 330 ms as plain strings — and so are an attempt's question key and mode, while every time (`at`, `imported`) is a number, milliseconds since 1970 UTC (not a `Date`: same bytes, but a number survives JSON): an answer adds about 20 bytes to the document against 40 with plain strings. An ImmutableString reaches a reader as a string or, cloned across a thread, `{ val }`: read every one through `practiceText`. `updateDoc` hands the worker's `immutableString` to a change function the way it hands `deepAssign` and `richText`.
+- **Every write is a self-contained function in `practice/changes.ts`**, rebuilt from source and run on real Automerge by `changes.test.ts` (as the Timeline's are).
+- **The view never subscribes to the bank.** The engine re-runs every subscription after every change, so `Practice.tsx` subscribes to the name, `bank` and the log, and reads the sets once per `bank.version`+`imported` with a `peek` subscription it drops after the first result.
+- **A bank is a whole Practice document as JSON** (`practice/bank-file.ts` validates it with the schema). The view's "Import question bank" takes the bank half and leaves the log; Home's "Import .json" makes a new document from the same file, with plain strings.
+- **No real test questions in this repo.** The bundled example and every test fixture (`tests/support/practice-bank.ts`) are invented: published LSAT tests may not be redistributed.
+- **The bank format is an interface to the scripts repo.** `../scripts` writes banks as `"@type": "Practice"` documents (`lib/lsat/lsat_skills.py`) and checks each one with this repo's own `practice/bank-file.ts` and `schemas` (`lib/lsat/check_doc.ts`, through the symlink `services/drive-sync/drive`). Moving either file, or changing the type, breaks it: change both repos together.
