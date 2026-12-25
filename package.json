@@ -81,7 +81,7 @@
     "ical.js": "^2.2.1",
     "jsqr": "^1.4.0",
     "lucide-react": "^1.96.0",
-    "material-symbols": "^0.45.10",
+    "material-symbols": "^0.51.0",
     "multer": "^2.5.0",
     "preact": "^10.29.8",
     "preact-router": "^4.1.2",
