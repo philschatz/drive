@@ -96,7 +96,7 @@
     "ws": "^8.23.4"
   },
   "devDependencies": {
-    "@lhci/cli": "^0.15.1",
+    "@lhci/cli": "^0.18.0",
     "@marp-team/marp-cli": "^4.5.1",
     "@playwright/test": "^1.66.1",
     "@preact/preset-vite": "^2.10.6",
