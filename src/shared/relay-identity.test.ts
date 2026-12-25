@@ -13,7 +13,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { ed25519 } from '@noble/curves/ed25519';
+import { ed25519 } from '@noble/curves/ed25519.js';
 import { initKeyhiveWasm } from '@automerge/automerge-repo-keyhive';
 import { Identifier } from '@keyhive/keyhive/slim';
 import {
@@ -49,14 +49,14 @@ describe('RELAY_PEER_ID', () => {
 });
 
 describe('RELAY_PEER_ID derivation', () => {
-  const Point = ed25519.ExtendedPoint;
+  const Point = ed25519.Point;
 
   it('is a prime-order point — keyhive >= 0.6 rejects small-order identifiers', () => {
     // The previous id (32 zero bytes) is one of the eight small-order points.
     // Newer keyhive throws on it in `new Identifier`, and the bridge derives an
     // Identifier from EVERY connected peer inside one un-guarded loop, so a
     // rejected relay id aborts keyhive sync to all the peers after it.
-    const point = Point.fromHex(decode(RELAY_PEER_ID));
+    const point = Point.fromBytes(decode(RELAY_PEER_ID));
     expect(point.isSmallOrder()).toBe(false);
     expect(point.isTorsionFree()).toBe(true);
   });
@@ -68,7 +68,7 @@ describe('RELAY_PEER_ID derivation', () => {
     let derived: Uint8Array | null = null;
     for (let ctr = 0; ctr < 256 && !derived; ctr++) {
       const h = createHash('sha256').update(RELAY_PEER_ID_LABEL).update(Uint8Array.of(ctr)).digest();
-      try { derived = Point.fromHex(Uint8Array.from(h)).multiplyUnsafe(8n).toRawBytes(); }
+      try { derived = Point.fromBytes(Uint8Array.from(h)).multiplyUnsafe(8n).toBytes(); }
       catch { /* not a point — next counter */ }
     }
     expect(derived).not.toBeNull();

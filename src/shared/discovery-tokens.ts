@@ -35,7 +35,7 @@
  * presents, and the device key in each peer id. Hiding those needs another
  * handshake, not other tokens.
  */
-import { edwardsToMontgomeryPriv, edwardsToMontgomeryPub, x25519 } from '@noble/curves/ed25519';
+import { ed25519, x25519 } from '@noble/curves/ed25519.js';
 
 const DAY_MS = 86_400_000;
 const TOKEN_BYTES = 16;
@@ -68,7 +68,7 @@ export const utcDay = (ms: number): number => Math.floor(ms / DAY_MS);
 export async function agreementKeyOf(devicePrivateKey: CryptoKey): Promise<Uint8Array> {
   const jwk = await crypto.subtle.exportKey('jwk', devicePrivateKey);
   if (typeof jwk.d !== 'string') throw new Error('the device key cannot be read');
-  return edwardsToMontgomeryPriv(fromBase64(jwk.d));
+  return ed25519.utils.toMontgomerySecret(fromBase64(jwk.d));
 }
 
 /**
@@ -77,7 +77,7 @@ export async function agreementKeyOf(devicePrivateKey: CryptoKey): Promise<Uint8
  * this device's. Throws for a key that is not a usable curve point.
  */
 export async function pairSecret(agreementKey: Uint8Array, theirDeviceKey: Uint8Array): Promise<Uint8Array> {
-  const shared = x25519.getSharedSecret(agreementKey, edwardsToMontgomeryPub(theirDeviceKey));
+  const shared = x25519.getSharedSecret(agreementKey, ed25519.utils.toMontgomery(theirDeviceKey));
   const base = await crypto.subtle.importKey('raw', buf(shared), 'HKDF', false, ['deriveBits']);
   const bits = await crypto.subtle.deriveBits(
     { name: 'HKDF', hash: 'SHA-256', salt: buf(new Uint8Array(0)), info: buf(utf8('drive-discovery/1 pair')) },
