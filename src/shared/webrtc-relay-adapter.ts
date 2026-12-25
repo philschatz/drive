@@ -38,7 +38,7 @@ import { Encoder, decode } from 'cbor-x';
 import { MAX_MESSAGE_BYTES } from './webrtc-chunk';
 import type { WebRTCSignal } from './webrtc-signal';
 import type { BridgeToWorkerMsg, WorkerToBridgeMsg } from './worker-protocol';
-import type { Message, NetworkAdapterInterface, PeerId, PeerMetadata } from '@automerge/automerge-repo';
+import type { Message, NetworkAdapterInterface, PeerId, PeerMetadata } from './net-adapter';
 import { createLogger } from './logger';
 
 const log = createLogger('webrtc');
@@ -68,7 +68,7 @@ export type WebRTCRelayAdapter = NetworkAdapterInterface & {
   handleSignal(peerId: string, signal: WebRTCSignal): void;
 };
 
-/** Minimal shape of the automerge-repo `NetworkAdapter` base class we extend. */
+/** Minimal shape of the `NetworkAdapter` base class (net-adapter.ts) we extend. */
 type NetworkAdapterBase = new () => NetworkAdapterInterface & { emit: (event: string, payload?: unknown) => void };
 
 /** Whether a value has the shape of a signal: enough to hand it to the bridge. */
@@ -133,7 +133,6 @@ export function makeWebRTCRelayAdapter(
     disconnect(): void { inner.disconnect(); }
     isReady(): boolean { return inner.isReady(); }
     whenReady(): Promise<void> { return inner.whenReady(); }
-    state() { return inner.state(); }
 
     attachPort(p: MessagePort): void {
       port = p;

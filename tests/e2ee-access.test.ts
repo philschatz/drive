@@ -21,7 +21,7 @@
 import WebSocket from 'ws';
 import { Encoder, decode } from 'cbor-x';
 import {
-  startRecordingRelay, startPeer, createDoc, shareDoc, createSharedDoc, openDoc, waitFor,
+  startRecordingRelay, startPeer, createDoc, shareDoc, createSharedDoc, openDoc, waitFor, storedRecords,
   type RecordingRelay, type HarnessPeer,
 } from './support/two-peer-harness';
 import { decodeFrame } from '../src/shared/secure-channel';
@@ -31,9 +31,8 @@ jest.setTimeout(180_000);
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const cbor = new Encoder({ tagUint8Array: false, useRecords: false });
 
-/** Everything `peer` has stored for a document: the classic store keys it by document id. */
-const storedFor = (peer: HarnessPeer, docId: string) =>
-  [...peer.storage.store.values()].filter((e) => e.key[0] === docId).length;
+/** How many records `peer` has stored for a document. */
+const storedFor = (peer: HarnessPeer, docId: string) => storedRecords(peer, docId).length;
 
 describe('who a document reaches', () => {
   let relay: RecordingRelay;
@@ -76,11 +75,21 @@ describe('who a document reaches', () => {
     expect(storedFor(bob, docId)).toBeGreaterThan(0);
   });
 
-  it('tells a connected friend nothing about a document they are not in: not one frame', async () => {
-    const framesToCarol = () => alice.kr.links.describe().find((l) => l.peerId === carol.peerId)!.framesOut;
-    await waitFor(() => alice.kr.links.linked().length === 2, 'alice to be linked to bob and carol');
-    await sleep(500); // let the links' own handshakes settle
-    const before = framesToCarol();
+  it('tells a connected friend nothing about a document they are not in: no frame names it', async () => {
+    await waitFor(
+      () => alice.kr.links.linked().length === 2 && bob.kr.links.linked().length === 2,
+      'alice and bob to be linked to each other and to carol',
+    );
+    // What alice and bob hand their links, before the channel seals it.
+    const toCarol: Uint8Array[] = [];
+    const toBob: Uint8Array[] = [];
+    const stopWatching = [
+      alice.kr.links.watchSent((peerId, payload) => {
+        if (peerId === carol.peerId) toCarol.push(payload);
+        if (peerId === bob.peerId) toBob.push(payload);
+      }),
+      bob.kr.links.watchSent((peerId, payload) => { if (peerId === carol.peerId) toCarol.push(payload); }),
+    ];
 
     const { docId, handle } = await createSharedDoc(alice, bob, { v: 0 });
     const bobsCopy = await openDoc(bob, docId);
@@ -91,11 +100,26 @@ describe('who a document reaches', () => {
     }
     await waitFor(() => bobsCopy.doc().v === 5 && handle.doc().b5 === 5, 'alice and bob to converge');
     await sleep(500);
+    for (const stop of stopWatching) stop();
 
-    // Stock subduction would have asked carol about the document on every sync,
-    // showing her its id and commit ids. She is linked to alice the whole time,
-    // and is sent nothing.
-    expect(framesToCarol()).toBe(before);
+    // The document's id, and the id of every change made to it: 32 bytes each,
+    // which is how subduction and keyhive both write them.
+    const { Automerge } = alice.kr;
+    const names = [
+      Buffer.from(alice.kr.khDocIdFromAm(docId).toBytes()),
+      ...Automerge.getAllChanges(handle.doc()).map((change: Uint8Array) => Buffer.from(Automerge.decodeChange(change).hash, 'hex')),
+    ];
+    expect(names.length).toBeGreaterThan(10);
+    const named = (frames: Uint8Array[]) => names.filter((name) => frames.some((frame) => Buffer.from(frame).includes(name))).length;
+
+    // The control: bob, a member, is sent frames that name the document and its changes.
+    expect(named(toBob)).toBeGreaterThan(1);
+    // carol is linked to both the whole time, and keyhive's own state keeps
+    // syncing over those links — so she is sent frames. Stock subduction would
+    // have asked her about the document on every sync, showing her its id and
+    // commit ids. None of what she is sent names it, or any change to it.
+    expect(toCarol.length).toBeGreaterThan(0);
+    expect(named(toCarol)).toBe(0);
   });
 
   it('does not take a read-only member\'s changes, and keeps sending it everyone else\'s', async () => {

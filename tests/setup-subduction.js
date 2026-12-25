@@ -4,4 +4,4 @@
 // (which the jest moduleNameMapper points at the node CJS build). The `/slim`
 // entry the Repo uses internally shares that same module-scoped WASM instance,
 // so requiring it here is enough to make `new Repo(...)` work under jest.
-require('@automerge/automerge-subduction');
+require("@automerge/subduction");

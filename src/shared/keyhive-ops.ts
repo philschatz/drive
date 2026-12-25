@@ -974,14 +974,48 @@ export class KeyhiveOps {
    * user-group — reported at startup), so creating a document still works.
    */
   private async mintDocument(): Promise<any> {
-    const groupId = await this.ensureUserGroup({ create: true });
-    const group = groupId ? await this.getGroupById(groupId) : null;
-    if (groupId && !group) log.warn(`mintDocument: user-group ${groupId.slice(0, 8)} not loadable; creating without it`);
+    const coparents = await this.newDocumentCoparents();
     const ref = new this.bridge.ChangeId(new Uint8Array(32));
-    const docId = await this.kh.generateDocument(group ? [group.groupId.toIdentifier()] : [], ref, []);
+    const docId = await this.kh.generateDocument(coparents.map((bytes) => this.identifier(bytes)), ref, []);
     const doc = await this.kh.getDocument(docId);
     if (!doc) throw new Error('keyhive did not return the document it just created');
     return doc;
+  }
+
+  /**
+   * The ids a new document is co-rooted by, as bytes: the personal user-group,
+   * created if this user has none yet. See `mintDocument` for why it has to be
+   * a root, and why that can only be done when the document is generated.
+   *
+   * The Repo's backend generates the keyhive document itself, inside its own
+   * keyhive queue, so `createKeyhiveRepo` reads these first and hands them to
+   * that call.
+   *
+   * Empty when the group cannot be loaded (a dangling user-group — reported at
+   * startup), so creating a document still works; `adoptDocument` then gives
+   * the group admin the ordinary way if it can.
+   */
+  async newDocumentCoparents(): Promise<Uint8Array[]> {
+    const groupId = await this.ensureUserGroup({ create: true });
+    const group = groupId ? await this.getGroupById(groupId) : null;
+    if (groupId && !group) log.warn(`new document: user-group ${groupId.slice(0, 8)} not loadable; creating without it`);
+    return group ? [group.groupId.toBytes()] : [];
+  }
+
+  /**
+   * Take on a document the Repo's backend has just generated (its id is the
+   * keyhive document id): remember its handle, and make sure the user-group
+   * administers it — which it already does when it was a co-root.
+   */
+  async adoptDocument(docIdBytes: Uint8Array): Promise<{ khDocId: string }> {
+    const doc = await this.kh.getDocument(new this.bridge.DocumentId(docIdBytes));
+    if (!doc) throw new Error('keyhive does not know the document that was just created');
+    const khDocId = bytesToBase64(docIdBytes);
+    this.khDocuments.set(khDocId, doc);
+    await this.assignGroupAsAdmin(doc);
+    await this.fx.persist();
+    this.fx.syncKeyhive();
+    return { khDocId };
   }
 
   /**

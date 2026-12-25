@@ -27,12 +27,6 @@ async function until(check: () => boolean, what: string, ms = 5_000): Promise<vo
   }
 }
 
-/** Minimal stand-in for automerge-repo's NetworkAdapter base (just needs emit). */
-class FakeBase extends EventEmitter {
-  peerId?: string;
-  peerMetadata?: unknown;
-}
-
 interface WireFrame { type: string; senderId: string; targetId: string; data?: Uint8Array; [k: string]: unknown }
 
 /** The wire between devices: everything sent is recorded, then delivered unless `intercept` says otherwise. */
@@ -84,7 +78,7 @@ async function device(wire: Wire, opts: { gapMs?: number } = {}): Promise<Device
   const { keys, peerId } = await newKeys();
   const log: string[] = [];
   const messages: any[] = [];
-  const adapter = makeSecureChannelAdapter(FakeBase as any, wire.attach(peerId), {
+  const adapter = makeSecureChannelAdapter(wire.attach(peerId), {
     relayPeerId: RELAY_PEER_ID,
     privateKey: Promise.resolve(keys.privateKey),
     timings: { helloRetryMs: 50, helloRetryMaxMs: 200, gapMs: opts.gapMs ?? 150 },

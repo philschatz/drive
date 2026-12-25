@@ -2,31 +2,32 @@
  * The secure channel: everything two devices say to each other, encrypted and
  * authenticated between those two devices.
  *
- * The relay forwards whatever it is handed, and before this existed it was
- * handed documents in the clear: automerge-repo's sync messages are plain
- * Automerge bytes, the keyhive bridge signs only its own `keyhive-*` messages,
- * and a peerId — the thing every access decision is made about — was whatever
- * a socket claimed it was. So the relay could read every document it carried,
- * and anyone able to present a member's peerId was sent that member's
- * documents.
+ * The relay forwards whatever it is handed, and a peerId — the thing a link
+ * and a direct connection are decided about — is whatever a socket claims it
+ * is. Left at that, the relay could read whatever of the sync protocol is not
+ * itself encrypted (which documents, which changes, keyhive's membership
+ * events), and anyone able to present a member's peerId would be treated as
+ * that member's device.
  *
  * This adapter sits between the relay/WebRTC adapter and everything above it
- * (the keyhive bridge, and through it the Repo), and changes two things:
+ * (the links to peer devices, and through them the backend and the Repo), and
+ * changes two things:
  *
  * - **A peer exists only once it has proved its key.** When the relay
  *   introduces a peer, the two devices exchange a fresh ECDH public key each,
  *   signed with their device (keyhive) keys — the key that IS the front of a
  *   peerId. A signature that does not verify against the peerId's key, or that
  *   is not about this pair and these two fresh keys, establishes nothing. Only
- *   when the exchange completes is the peer announced upward. So the access
- *   check the Repo makes for "this peerId" is about a device that holds that
- *   key, and a peer that cannot prove one never receives a byte.
+ *   when the exchange completes is the peer announced upward. So what is
+ *   decided for "this peerId" is decided about a device that holds that key,
+ *   and a peer that cannot prove one never receives a byte.
  * - **Every message is sealed for that one device.** The exchange yields a
  *   session key per direction (HKDF over the ECDH secret, bound to both peerIds
- *   and both fresh keys). Each message — document sync, presence, keyhive's own
- *   sync — is CBOR-encoded and sealed with AES-256-GCM under it. What crosses
- *   the relay, and the WebRTC channel whose signaling the relay could have
- *   tampered with, is a frame naming the two peers and nothing else.
+ *   and both fresh keys). Each message — a link's frames, which carry document
+ *   sync, presence and keyhive's own sync; WebRTC signaling — is CBOR-encoded
+ *   and sealed with AES-256-GCM under it. What crosses the relay, and the
+ *   WebRTC channel whose signaling the relay could have tampered with, is a
+ *   frame naming the two peers and nothing else.
  *
  * The keys are per connection and never stored: a session ends when the peer
  * leaves, is introduced again, or the relay socket reopens, and the next one
@@ -34,10 +35,9 @@
  *
  * What this does not do: decide who may see a document, or keep a document
  * from a device that was once given it. The channel seals for a *device*. Who
- * is offered a document is keyhive's answer (subduction-policy.ts,
- * subduction-scope.ts), and what keeps a removed member from reading what is
- * written afterwards is the document's own key (subduction-interceptor.ts) —
- * both ride inside this channel.
+ * is offered a document is keyhive's answer, and what keeps a removed member
+ * from reading what is written afterwards is the document's own key
+ * (keyhive-repo.ts for both) — both ride inside this channel.
  *
  * Size. A sealed frame is as long as the message in it, and the relay — or
  * anyone watching the connection — sees lengths. Unpadded, those told a lot:
@@ -53,7 +53,7 @@
  * gap fills, and a gap that does not fill restarts the session.
  */
 import { Encoder, decode } from 'cbor-x';
-import type { Message, NetworkAdapterInterface, PeerId, PeerMetadata } from '@automerge/automerge-repo';
+import { NetworkAdapter, type Message, type NetworkAdapterInterface, type PeerId, type PeerMetadata } from './net-adapter';
 import { agentIdOfPeerId } from './peer-id';
 import { createLogger } from './logger';
 
@@ -340,9 +340,6 @@ export interface SecureChannelControl {
 
 export type SecureChannelAdapter = NetworkAdapterInterface & { channel: SecureChannelControl };
 
-/** Minimal shape of the automerge-repo `NetworkAdapter` base class we extend. */
-type NetworkAdapterBase = new () => NetworkAdapterInterface & { emit: (event: string, payload?: unknown) => void };
-
 interface Peer extends ChannelPeer {
   metadata: PeerMetadata;
   verifyKey: Promise<CryptoKey> | null;
@@ -360,9 +357,7 @@ interface Peer extends ChannelPeer {
   helloTimer: ReturnType<typeof setTimeout> | null;
 }
 
-export function makeSecureChannelAdapter(
-  Base: NetworkAdapterBase, raw: NetworkAdapterInterface, opts: SecureChannelOptions,
-): SecureChannelAdapter {
+export function makeSecureChannelAdapter(raw: NetworkAdapterInterface, opts: SecureChannelOptions): SecureChannelAdapter {
   const timings = { ...DEFAULT_TIMINGS, ...opts.timings };
   const peers = new Map<string, Peer>();
   let stopped = false;
@@ -371,7 +366,7 @@ export function makeSecureChannelAdapter(
   // Plaintext seen from a peer, by type, so a chatty old build is one line each.
   const reportedPlaintext = new Set<string>();
 
-  class SecureChannel extends (Base as NetworkAdapterBase) {
+  class SecureChannel extends NetworkAdapter {
     channel!: SecureChannelControl;
 
     connect(peerId: PeerId, peerMetadata?: PeerMetadata): void {
@@ -392,7 +387,6 @@ export function makeSecureChannelAdapter(
     disconnect(): void { raw.disconnect(); }
     isReady(): boolean { return raw.isReady(); }
     whenReady(): Promise<void> { return raw.whenReady(); }
-    state() { return raw.state(); }
   }
 
   const adapter = new SecureChannel();

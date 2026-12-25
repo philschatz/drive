@@ -1,5 +1,43 @@
+import type { DriveStorageAdapter } from '../../src/shared/drive-storage';
+
 /**
- * In-memory automerge-repo StorageAdapter for tests (keys = path arrays).
+ * In-memory storage for a peer (src/shared/drive-storage.ts). It outlives the
+ * backend that was given it — `close()` leaves the entries — so a test can boot
+ * a second peer from what the first one stored: the same device after a reload.
+ */
+export interface DriveMemStorage extends DriveStorageAdapter {
+  entries: Map<string, Uint8Array>;
+  /** Every stored key, sorted. */
+  keys(): string[];
+}
+
+export function makeDriveStorage(seed: Iterable<[string, Uint8Array]> = []): DriveMemStorage {
+  const entries = new Map<string, Uint8Array>();
+  for (const [key, data] of seed) entries.set(key, data.slice());
+  const sorted = (prefix: string) => [...entries.keys()].filter((k) => k.startsWith(prefix)).sort();
+  const same = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((v, i) => v === b[i]);
+  return {
+    entries,
+    keys: () => sorted(''),
+    async loadMany(keys) { return keys.map((k) => entries.get(k)?.slice()); },
+    async loadPrefix(prefix) { return sorted(prefix).map((k) => [k, entries.get(k)!.slice()] as [string, Uint8Array]); },
+    async list(prefix) { return sorted(prefix); },
+    async compareAndSwap(key, expected, replacement) {
+      const current = entries.get(key) ?? null;
+      if (current === null ? expected !== null : expected === null || !same(current, expected)) return false;
+      if (replacement === null) entries.delete(key); else entries.set(key, replacement.slice());
+      return true;
+    },
+    async saveBatch(batch) { for (const [k, data] of batch) entries.set(k, data.slice()); },
+    async removeBatch(keys) { for (const k of keys) entries.delete(k); },
+    async removeRange(prefix) { for (const k of sorted(prefix)) entries.delete(k); },
+  };
+}
+
+/**
+ * In-memory automerge-repo 2.x StorageAdapter (keys = path arrays): what the
+ * app stored on before keyhive 0.11, and so what the reset flow and the old
+ * backups are tested against.
  * `loadRange([])` / `removeRange([])` cover the whole store, like the IndexedDB
  * adapter — the NodeFS adapter throws on an empty prefix, which is why app code
  * must never rely on it (see `strictEmptyPrefix`).

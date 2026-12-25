@@ -4,8 +4,8 @@
  *
  * Nothing here is a stand-in for the parts under test:
  *  - each peer is `createKeyhiveRepo` — the real keyhive WASM, the real keyhive
- *    bridge and a real automerge-repo `Repo` — over the same adapter stack the
- *    CLI builds (WebSocket client adapter → overlay intercept → WebRTC/relay
+ *    backend and a real automerge-repo `Repo` — over the same adapter stack the
+ *    CLI builds (relay client adapter → overlay intercept → WebRTC/relay
  *    adapter). No WebRTC bridge is attached unless a test asks (`webrtc: true`),
  *    so by default every peer stays on the relay;
  *  - the relay is `WebSocketRelay` behind a real `ws` server on a loopback port.
@@ -23,8 +23,7 @@
 import http from 'http';
 import type { AddressInfo } from 'net';
 import { decode } from 'cbor-x';
-import { NetworkAdapter } from '@automerge/automerge-repo';
-import { WebSocketClientAdapter } from '@automerge/automerge-repo-network-websocket';
+import { NetworkAdapter, RelayClientAdapter } from '../../src/shared/net-adapter';
 import { WebSocketRelay, createRelayWebSocketServer } from '../../src/relay/relay';
 import { createKeyhiveRepo, type KeyhiveRepo } from '../../src/shared/keyhive-repo';
 import { installOverlayIntercept, makeOverlayFrameSender } from '../../src/shared/relay-overlay';
@@ -34,7 +33,8 @@ import { pendingLinkedDevices, type LinkedDevices } from '../../src/shared/disco
 import { startWebRTCBridgeCore } from '../../src/shared/webrtc-bridge-core';
 import { createWeriftPeerConnection } from '../../src/cli/werift-rtc';
 import type { MemberRole } from '../../src/shared/keyhive-types';
-import { makeMemStorage, type MemStorage } from './mem-storage';
+import { bytesToBase64 } from '../../src/shared/keyhive-ops';
+import { makeDriveStorage, type DriveMemStorage } from './mem-storage';
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -122,9 +122,9 @@ export interface HarnessPeer {
   /** A label for failure messages ('alice'). */
   name: string;
   kr: KeyhiveRepo;
-  /** This boot's automerge-repo peerId. */
+  /** This boot's peerId. */
   peerId: string;
-  storage: MemStorage;
+  storage: DriveMemStorage;
   /** The user's keyhive user-group id (base64) — what a friend shares a document with. */
   groupId: string;
   /**
@@ -145,7 +145,7 @@ export interface HarnessPeer {
   rememberLinkedDevice(agentId: string): void;
   /** Remove one of this user's devices from the user's group, as Settings → Devices does. */
   removeDevice(device: HarnessPeer): Promise<void>;
-  /** PeerIds the Repo currently lists as connected, minus the relay itself. */
+  /** PeerIds the secure channel currently lists as connected (the relay is never one). */
   connectedPeerIds(): string[];
   /** How many messages from that peer have opened on this peer's secure channel (`onPeerHeard`). */
   heardFrom(peerId: string): number;
@@ -168,8 +168,8 @@ export interface HarnessPeer {
 export interface StartPeerOptions {
   /**
    * Boot from an earlier peer's storage and user group — the same device after
-   * a reload. It returns under a new peerId (the bridge mints one per boot)
-   * with the same device key.
+   * a reload. It returns under a new peerId (one is minted per boot) with the
+   * same device key.
    */
   reloadOf?: HarnessPeer;
   /**
@@ -177,13 +177,13 @@ export interface StartPeerOptions {
    * another version of keyhive (tests/support/keyhive-profile.ts): its storage,
    * the user group its key-value store named, and the linked devices it remembered.
    */
-  profile?: { storage: MemStorage; groupId: string; linked?: LinkedDevices };
+  profile?: { storage: DriveMemStorage; groupId: string; linked?: LinkedDevices };
   /**
    * Leave every wait at what the app ships with (keyhive's 2 s sync interval
-   * and share-config debounce, the channel's and links' own retries) instead
-   * of the short ones tests normally run on. For a test that measures what a
-   * user would wait for. Only subduction's sync deadline is still shortened:
-   * its timer outlives the round and would hold the process open.
+   * and change debounce, the channel's and links' own retries) instead of the
+   * short ones tests normally run on. For a test that measures what a user
+   * would wait for. Only subduction's sync deadline is still shortened: its
+   * timer outlives the round and would hold the process open.
    */
   productionTimings?: boolean;
   /**
@@ -200,14 +200,14 @@ export interface StartPeerOptions {
 }
 
 export async function startPeer(name: string, relayUrl: string, opts: StartPeerOptions = {}): Promise<HarnessPeer> {
-  const storage = opts.reloadOf?.storage ?? opts.profile?.storage ?? makeMemStorage();
+  const storage = opts.reloadOf?.storage ?? opts.profile?.storage ?? makeDriveStorage();
   let userGroupId: string | null = opts.reloadOf?.groupId ?? opts.profile?.groupId ?? null;
 
   // The CLI's adapter stack (src/cli/cli.ts), minus the WebRTC bridge.
-  const ws: any = new WebSocketClientAdapter(relayUrl, 200);
+  const ws = new RelayClientAdapter(relayUrl, 200);
   const sendOverlayFrame = makeOverlayFrameSender(ws);
   const transports = new Map<string, 'direct' | 'relay'>();
-  const adapter = makeWebRTCRelayAdapter(NetworkAdapter as any, ws, {
+  const adapter = makeWebRTCRelayAdapter(NetworkAdapter as any, ws as any, {
     relayPeerId: RELAY_PEER_ID,
     onTransportChange: (peerId, transport) => { transports.set(peerId, transport); },
   });
@@ -256,26 +256,24 @@ export async function startPeer(name: string, relayUrl: string, opts: StartPeerO
   // The friend roster, which the engine keeps in its settings: the groups this
   // peer was last told to watch.
   let roster: string[] = [];
-  const origOnOpen = ws.onOpen;
-  ws.onOpen = () => {
-    origOnOpen();
+  ws.on('open', () => {
     kr?.channel.resetAll();
     if (declared) sendOverlayFrame(declared);
-  };
+  });
 
   // The options the engine passes (src/shared/drive-engine.ts), with the
   // waits shortened so a test does not sit through production's 2 s rounds —
   // unless the test asked for production's.
   const timings = opts.productionTimings
-    ? { subductionTimeouts: { syncMs: 5_000 } }
+    ? { syncTimeoutMs: 5_000 }
     : {
       syncRequestInterval: 150,
-      shareConfigDebounceMs: 50,
+      keyhiveChangedDebounceMs: 50,
       channelTimings: { helloRetryMs: 200, helloRetryMaxMs: 1_000, gapMs: 500 },
       linkTimings: { handshakeMs: 5_000, retryBaseMs: 100, retryMaxMs: 1_000 },
-      // A sync round's deadline timer outlives the round, so the default 60 s
-      // would keep the process alive that long after the last test.
-      subductionTimeouts: { syncMs: 3_000, defaultMs: 3_000, healInitialDelayMs: 100, healMaxDelayMs: 1_000 },
+      // A request's deadline timer outlives the request, so the default would
+      // keep the process alive long after the last test.
+      syncTimeoutMs: 3_000,
     };
   const heard = new Map<string, number>();
   kr = await createKeyhiveRepo({
@@ -287,7 +285,7 @@ export async function startPeer(name: string, relayUrl: string, opts: StartPeerO
     friendGroupIds: () => roster,
     onPeerHeard: (peerId) => { heard.set(peerId, (heard.get(peerId) ?? 0) + 1); },
     // Keyhive learned something: who this device is related to may have changed.
-    onBeforeShareConfigChanged: () => { kr?.relations.invalidate(); void declare(); },
+    onKeyhiveChanged: () => { kr?.relations.invalidate(); void declare(); },
     ...timings,
   });
   const booted = kr;
@@ -320,7 +318,7 @@ export async function startPeer(name: string, relayUrl: string, opts: StartPeerO
   return {
     name,
     kr: booted,
-    peerId: booted.repo.peerId,
+    peerId: booted.peerId,
     storage,
     groupId: ownGroupId,
     watch: (knownGroupIds) => {
@@ -344,7 +342,7 @@ export async function startPeer(name: string, relayUrl: string, opts: StartPeerO
       booted.relations.invalidate();
       void declare();
     },
-    connectedPeerIds: () => (booted.repo.peers as string[]).filter((id) => id !== RELAY_PEER_ID),
+    connectedPeerIds: () => booted.peers.list(),
     heardFrom: (peerId) => heard.get(peerId) ?? 0,
     dropSocket: () => ws.socket?.close(),
     sendRelayFrame: (frame) => sendOverlayFrame(frame),
@@ -388,10 +386,8 @@ export async function befriend(a: HarnessPeer, b: HarnessPeer): Promise<void> {
 export async function createDoc(
   owner: HarnessPeer, content: Record<string, unknown>,
 ): Promise<{ docId: string; khDocId: string; handle: any }> {
-  const { khDocId, docIdBytes } = await owner.kr.khOps.createKeyhiveDoc();
-  owner.kr.setNextDocId(docIdBytes);
-  const handle = await owner.kr.repo.create2(content);
-  await owner.kr.khOps.enableSharing(handle.documentId, docIdBytes);
+  const handle = await owner.kr.createDocument(content);
+  const khDocId = bytesToBase64(owner.kr.khDocIdFromAm(handle.documentId).toBytes());
   return { docId: handle.documentId, khDocId, handle };
 }
 
@@ -411,22 +407,19 @@ export async function createSharedDoc(
 
 /**
  * Open a document that has to arrive from a peer. `repo.find` rejects while no
- * connected peer offers the document, so — like the engine — keep asking.
+ * connected peer offers the document, and waits while it is here but not yet
+ * readable, so — like the engine — bound each attempt and keep asking.
  */
 export async function openDoc(peer: HarnessPeer, docId: string, timeoutMs = 45_000): Promise<any> {
   const deadline = Date.now() + timeoutMs;
   let lastError: unknown = 'no attempt finished';
   while (Date.now() < deadline) {
-    const attempt: Promise<any> = peer.kr.repo.find(docId);
-    attempt.catch(() => {}); // an attempt abandoned below must not surface later
+    const giveUp = new AbortController();
     // Cleared either way: a timer left running would hold the process open
     // after the test that used it has finished.
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const tooSlow = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error('still loading after 3s')), 3_000);
-    });
+    const timer = setTimeout(() => giveUp.abort(new Error('still loading after 3s')), 3_000);
     try {
-      return await Promise.race([attempt, tooSlow]);
+      return await peer.kr.repo.find(docId, { signal: giveUp.signal });
     } catch (err) {
       lastError = err;
       await sleep(250);
@@ -435,6 +428,30 @@ export async function openDoc(peer: HarnessPeer, docId: string, timeoutMs = 45_0
     }
   }
   throw new Error(`${peer.name} could not open ${docId} within ${timeoutMs}ms: ${String(lastError)}`);
+}
+
+/** One stored record of a document: a commit's or a fragment's signed header, or its (encrypted) blob. */
+export interface StoredRecord {
+  kind: 'commits' | 'fragments';
+  part: 'signed' | 'blob';
+  head: string;
+  bytes: Uint8Array;
+}
+
+/**
+ * Everything `peer` has stored of a document. There is one place a document is
+ * kept, the sync store, and its keys are
+ * `subduction/v1/<store>/trees/<document, hex>/<incarnation>/<commits|fragments>/<signed|blob>/<head>`.
+ */
+export function storedRecords(peer: HarnessPeer, docId: string): StoredRecord[] {
+  const tree = Buffer.from(peer.kr.khDocIdFromAm(docId).toBytes()).toString('hex');
+  const record = new RegExp(`^subduction/v1/[^/]+/trees/${tree}/[^/]+/(commits|fragments)/(signed|blob)/([^/]+)$`);
+  const found: StoredRecord[] = [];
+  for (const [key, bytes] of peer.storage.entries) {
+    const m = record.exec(key);
+    if (m) found.push({ kind: m[1] as StoredRecord['kind'], part: m[2] as StoredRecord['part'], head: m[3], bytes });
+  }
+  return found;
 }
 
 /**
@@ -449,10 +466,7 @@ export async function openDoc(peer: HarnessPeer, docId: string, timeoutMs = 45_0
  * document from this peer alone (tests/e2ee-history.test.ts does both).
  */
 export function missingFromSyncStore(peer: HarnessPeer, handle: any): string[] {
-  const stored = new Set<string>();
-  for (const e of peer.storage.store.values()) {
-    if (e.key[0] === 'subduction-interceptor' && (e.key[1] === 'commits' || e.key[1] === 'fragments')) stored.add(e.key[3]);
-  }
+  const stored = new Set(storedRecords(peer, handle.documentId).filter((r) => r.part === 'blob').map((r) => r.head));
   return (peer.kr.Automerge.getFragmentMetadata(handle.doc()) as { head: string }[])
     .map((m) => m.head)
     .filter((head) => !stored.has(head));

@@ -14,7 +14,7 @@
  * `sync` frame carrying the change held the marker verbatim.
  */
 import {
-  startRecordingRelay, startPeer, befriend, createSharedDoc, openDoc, findLeaks, waitFor,
+  startRecordingRelay, startPeer, befriend, createSharedDoc, openDoc, findLeaks, waitFor, storedRecords,
   type RecordingRelay, type HarnessPeer,
 } from './support/two-peer-harness';
 import { decodeFrame, paddedSize, DATA_FRAME_OVERHEAD_BYTES } from '../src/shared/secure-channel';
@@ -108,12 +108,12 @@ describe('document content in transit', () => {
     await alice.kr.repo.flush();
     await bob.kr.repo.flush();
 
-    // A peer is handed blobs from this store, never the document itself. (The
-    // Repo's own local copy of the document, under the document id, is plain.)
+    // A peer is handed records from this store, and it is the only place the
+    // document is kept: nothing a device has on disk holds the content readable.
     for (const peer of [alice, bob]) {
-      const blobs = [...peer.storage.store.values()].filter((e) => e.key[0] === 'subduction-interceptor' && e.key[1] === 'blobs');
+      const blobs = storedRecords(peer, docId).filter((r) => r.part === 'blob');
       expect(blobs.length).toBeGreaterThan(0);
-      for (const blob of blobs) expect(Buffer.from(blob.data).includes(MARKER)).toBe(false);
+      for (const bytes of peer.storage.entries.values()) expect(Buffer.from(bytes).includes(MARKER)).toBe(false);
     }
   });
 });
