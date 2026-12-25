@@ -32,6 +32,22 @@ export function toPlain(v: any): any {
  */
 export type StringSyncHook = (root: any, path: (string | number)[], targetValue: string) => boolean;
 
+/**
+ * Offers every string inside a subtree that was just assigned whole to the
+ * hook. A whole assignment stores each of them as plain text, so a rich-text
+ * field in a new map or in an array would lose its marks and blocks.
+ */
+function offerStrings(root: any, value: any, path: (string | number)[], onString: StringSyncHook): void {
+  if (typeof value === 'string') { onString(root, path, value); return; }
+  if (value === null || typeof value !== 'object' || isImmutableString(value)) return;
+  if (value instanceof Date || value instanceof Uint8Array) return;
+  if (Array.isArray(value)) {
+    value.forEach((v, i) => offerStrings(root, v, [...path, i], onString));
+    return;
+  }
+  for (const key of Object.keys(value)) offerStrings(root, value[key], [...path, key], onString);
+}
+
 /** Recursively sync a mutable Automerge doc to match a target snapshot. */
 export function syncToTarget(
   d: any,
@@ -59,6 +75,7 @@ export function syncToTarget(
       syncToTarget(dv, tv, onString, [...path, key], root);
     } else {
       d[key] = toPlain(tv);
+      if (onString) offerStrings(root, tv, [...path, key], onString);
     }
   }
 }

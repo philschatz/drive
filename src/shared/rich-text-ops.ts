@@ -372,6 +372,11 @@ export function richTextAwareStringSync(A: any, targetDoc: any) {
     let currentSpans: any[] = [];
     try { currentSpans = A.spans(root, path); } catch { /* not a text field on this side */ }
     if (!rich(targetSpans) && !rich(currentSpans)) return false;
+    // `updateSpans` needs a text to work on. A document being built as a copy
+    // of another one has no field here yet.
+    const parent = path.slice(0, -1).reduce((o: any, k) => o[k], root);
+    const key = path[path.length - 1];
+    if (typeof parent[key] !== 'string') parent[key] = '';
     A.updateSpans(root, path, targetSpans);
     return true;
   };

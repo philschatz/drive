@@ -74,6 +74,55 @@ describe('rich-text-aware version restore', () => {
     expect(blocks).toEqual(['divider', 'paragraph']);
   });
 
+  /**
+   * Copying a document into a new one (how a document from an earlier storage
+   * generation comes back: its unsigned history cannot be imported). The field
+   * does not exist on the receiving side yet, and `updateSpans` refuses a path
+   * that is not there.
+   */
+  it('builds a rich-text field the receiving document does not have yet', () => {
+    const v1 = build([
+      { op: 'splitBlock', index: 0, block: { type: 'heading', parents: [], attrs: { level: 1 } } },
+      { op: 'splice', index: 1, del: 0, text: 'Title' },
+      { op: 'mark', start: 1, end: 6, name: 'strong', value: true, expand: 'after' },
+    ]);
+    const copy = restore(A.init<any>(), v1);
+    expect(A.spans(copy, ['content'])).toEqual(A.spans(v1, ['content']));
+    expect(A.toJS(copy)).toEqual(A.toJS(v1));
+  });
+
+  it('builds a nested rich-text field whose parent is new as well', () => {
+    let v1 = A.from<any>({ notes: { a: { body: '' } } });
+    v1 = A.change(v1, d => applyRichTextOps(A, d, ['notes', 'a', 'body'], [
+      { op: 'splice', index: 0, del: 0, text: 'hello' },
+      { op: 'mark', start: 0, end: 5, name: 'em', value: true, expand: 'after' },
+    ]));
+    const copy = restore(A.init<any>(), v1);
+    expect(A.spans(copy, ['notes', 'a', 'body'])).toEqual(A.spans(v1, ['notes', 'a', 'body']));
+  });
+
+  it('keeps the marks of rich text held in an array, which is assigned whole', () => {
+    let v1 = A.from<any>({ items: [{ body: '' }, { body: 'plain' }] });
+    v1 = A.change(v1, d => applyRichTextOps(A, d, ['items', 0, 'body'], [
+      { op: 'splice', index: 0, del: 0, text: 'hello' },
+      { op: 'mark', start: 0, end: 5, name: 'strong', value: true, expand: 'after' },
+    ]));
+    const v2 = A.change(v1, (d: any) => { d.items.push({ body: 'more' }); });
+    const restored = restore(v2, v1);
+    expect(A.spans(restored, ['items', 0, 'body'])).toEqual(A.spans(v1, ['items', 0, 'body']));
+    expect(A.toJS(restored)).toEqual(A.toJS(v1));
+  });
+
+  it('replaces a field that holds something other than text', () => {
+    const v1 = build([
+      { op: 'splice', index: 0, del: 0, text: 'hello' },
+      { op: 'mark', start: 0, end: 5, name: 'strong', value: true, expand: 'after' },
+    ]);
+    const other = A.from<any>({ '@type': 'Sentences', name: 'Doc', content: 7 });
+    const copy = restore(other, v1);
+    expect(A.spans(copy, ['content'])).toEqual(A.spans(v1, ['content']));
+  });
+
   it('leaves plain string fields on the default assignment path', () => {
     const v1 = A.from({ name: 'first', content: '' });
     const v2 = A.change(v1, (d: any) => { d.name = 'second'; });
