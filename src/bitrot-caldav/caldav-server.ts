@@ -2,9 +2,7 @@ import express, { Request, Response } from 'express';
 import cors from 'cors';
 import fs from 'fs';
 import path from 'path';
-import { Repo } from '@automerge/automerge-repo';
-import { WebSocketServerAdapter } from '@automerge/automerge-repo-network-websocket';
-import { NodeFSStorageAdapter } from '@automerge/automerge-repo-storage-nodefs';
+import type { Repo } from '@automerge/automerge-repo';
 import { WebSocketRelay, createRelayWebSocketServer } from '../relay/relay';
 import { CalDAVHandler } from './caldav-handler';
 import { createDavRoutes } from './routes/dav';
@@ -27,18 +25,17 @@ let relay: WebSocketRelay | null = null;
 let caldavKeyhive: CaldavKeyhive | null = null;
 
 let resolveRepo: (repo: Repo) => void;
-const repoPromise = new Promise<Repo>((resolve) => { resolveRepo = resolve; });
+let rejectRepo: (err: unknown) => void;
+const repoPromise = new Promise<Repo>((resolve, reject) => { resolveRepo = resolve; rejectRepo = reject; });
 
 if (process.env.JEST_WORKER_ID) {
-  // Test environment: plain Repo so Jest can sync documents for CalDAV tests.
-  const storageAdapter = new NodeFSStorageAdapter(dataDir);
-  const wsAdapter = new WebSocketServerAdapter(wss);
-  resolveRepo!(new Repo({
-    network: [wsAdapter],
-    storage: storageAdapter,
-    peerId: 'test-server' as any,
-    sharePolicy: async () => true,
-  } as any));
+  // Test environment: a plain Repo, in memory, with no keyhive and no network.
+  // (Imported here, where Jest has one answer for it; the server proper gets
+  // its Repo from caldav-keyhive.ts.)
+  import('@automerge/automerge-repo').then(
+    ({ Repo }) => resolveRepo!(new Repo({ id: 'test-server' as any })),
+    (err) => rejectRepo!(err),
+  );
 } else {
   relay = new WebSocketRelay();
   wss.on('connection', (ws, req) => relay!.handleConnection(ws, req));
@@ -79,7 +76,18 @@ app.get('/', (req: Request, res: Response) => {
 
 // Initialize routes
 export const ready = (async () => {
-  const repo = await repoPromise;
+  let repo: Repo;
+  try {
+    repo = await repoPromise;
+  } catch {
+    // The keyhive repo did not start (logged where it failed). Say so on every
+    // route: an empty calendar list would read, to a client, as "the user
+    // deleted everything".
+    app.use((_req: Request, res: Response) => {
+      res.status(503).json({ error: 'Service unavailable', message: 'The calendar store did not start' });
+    });
+    return;
+  }
   const caldavHandler = new CalDAVHandler(repo);
 
   app.use(createAdminRoutes(() => caldavKeyhive));
@@ -112,11 +120,9 @@ if (!process.env.JEST_WORKER_ID) {
         khLog.info('repo ready');
       } catch (err) {
         if (err instanceof KeyhiveResetRequiredError) {
-          // The keyhive state on disk predates this build's keyhive
-          // (src/shared/keyhive-format.ts). Do NOT fall back to a plain repo
-          // below: it would serve whatever stale calendar data is on disk as if
-          // it were live. This bridge only holds replicas, so the remedy is a
-          // fresh directory and a new invite.
+          // What is on disk predates this build's storage generation
+          // (src/shared/keyhive-format.ts). This bridge only holds replicas, so
+          // the remedy is a fresh directory and a new invite.
           const khDataDir = path.join(dataDir, 'caldav-keyhive');
           khLog.error(
             `The keyhive data in ${khDataDir} was written by an older version and this one cannot read it ` +
@@ -125,14 +131,9 @@ if (!process.env.JEST_WORKER_ID) {
           );
           process.exit(78); // sysexits EX_CONFIG — fails the same way on every restart
         }
+        // The relay in this process keeps serving; the calendar routes answer 503.
         khLog.error('failed to initialize:', err);
-        const storageAdapter = new NodeFSStorageAdapter(dataDir);
-        resolveRepo!(new Repo({
-          network: [],
-          storage: storageAdapter,
-          peerId: 'caldav-server' as any,
-          sharePolicy: async () => false,
-        } as any));
+        rejectRepo!(err);
       }
     });
 

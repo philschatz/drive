@@ -1,8 +1,8 @@
 import { Request, Response } from 'express';
-import { Repo, DocumentId } from '@automerge/automerge-repo';
+import type { Repo, DocumentId } from '@automerge/automerge-repo';
 import { icsToEvent } from './parser';
 import { eventToICS, calendarToIcs, generateEtag } from './serializer';
-import { getHandle, listByType, getHeadsHash } from './doc-store';
+import { getHandle, listByType, getHeadsHash, changeDoc } from './doc-store';
 import { deepAssign } from '../shared/deep-assign';
 import { createLogger } from '../shared/logger';
 
@@ -76,9 +76,9 @@ export class CalDAVHandler {
           if (!event.recurrenceRule && existingEvent.recurrenceRule) {
             (event as any).recurrenceRule = undefined;
           }
-          handle.change((d: any) => { deepAssign(d.events[uid], event); });
+          changeDoc(handle, (d: any) => { deepAssign(d.events[uid], event); });
         } else {
-          handle.change((d: any) => { d.events[uid] = event; });
+          changeDoc(handle, (d: any) => { d.events[uid] = event; });
           isNewEvent = true;
         }
       }
@@ -113,7 +113,7 @@ export class CalDAVHandler {
       return;
     }
 
-    handle.change((d: any) => { delete d.events[uid]; });
+    changeDoc(handle, (d: any) => { delete d.events[uid]; });
     res.status(204).send();
   }
 
@@ -209,7 +209,7 @@ export class CalDAVHandler {
       if (colorMatch) updates.color = colorMatch[1].trim();
 
       if (Object.keys(updates).length > 0) {
-        handle.change((d: any) => { deepAssign(d, updates); });
+        changeDoc(handle, (d: any) => { deepAssign(d, updates); });
       }
 
       const events = icsToEvent(icsContent);
@@ -224,9 +224,9 @@ export class CalDAVHandler {
           if (!event.recurrenceRule && existingEvent.recurrenceRule) {
             (event as any).recurrenceRule = undefined;
           }
-          handle.change((d: any) => { deepAssign(d.events[uid], event); });
+          changeDoc(handle, (d: any) => { deepAssign(d.events[uid], event); });
         } else {
-          handle.change((d: any) => { d.events[uid] = event; });
+          changeDoc(handle, (d: any) => { d.events[uid] = event; });
         }
       }
 
@@ -249,8 +249,14 @@ export class CalDAVHandler {
       return;
     }
 
-    this.repo.delete(calendarId as DocumentId);
-    res.status(204).send();
+    // Local only: the server stops holding the calendar. Nobody else's copy goes.
+    this.repo.delete(calendarId as DocumentId).then(
+      () => { res.status(204).send(); },
+      (err) => {
+        log.error('failed to delete a calendar:', err);
+        res.status(500).send('Internal Server Error');
+      },
+    );
   }
 
   /**
@@ -378,17 +384,22 @@ export class CalDAVHandler {
   handleCalendarMkcalendar(req: Request, res: Response): void {
     const requestedName = Array.isArray(req.params.calendarId) ? req.params.calendarId[0] : req.params.calendarId;
 
-    const handle = this.repo.create();
-    handle.change((d: any) => {
-      d['@type'] = 'Calendar';
-      d.name = requestedName;
-      d.description = `Calendar ${requestedName}`;
-      d.events = {};
-    });
-
-    res.status(201);
-    res.set('Location', `/dav/cal/${handle.documentId}/`);
-    res.send();
+    this.repo.create<any>({
+      '@type': 'Calendar',
+      name: requestedName,
+      description: `Calendar ${requestedName}`,
+      events: {},
+    }).then(
+      (handle) => {
+        res.status(201);
+        res.set('Location', `/dav/cal/${handle.documentId}/`);
+        res.send();
+      },
+      (err) => {
+        log.error('failed to create a calendar:', err);
+        res.status(500).send('Internal Server Error');
+      },
+    );
   }
 
   /**

@@ -46,7 +46,7 @@ function automergeWasmPlugin(): Plugin {
   };
 }
 
-// automerge-repo (the 2.6.0-subduction line) defines Repo methods named `import(...)` and
+// automerge-repo defines Repo methods named `import(...)` and
 // `export(...)` — reserved words. vite's dev import-analysis (es-module-lexer)
 // misparses the `import(` method definition as a dynamic import and corrupts the
 // module ("Unexpected token '('"), which crashes the worker. Rewrite the method
@@ -71,12 +71,12 @@ const automergeRepoReservedMethodOptimizePlugin = {
   },
 };
 
-// Resolve @automerge/automerge-subduction to its "web" entrypoint which
+// Resolve @automerge/subduction to its "web" entrypoint which
 // initializes WASM from a base64-encoded string via initSync().
 // The default "browser/bundler" entrypoint uses `import * as wasm from ".wasm"`
 // which vite-plugin-wasm doesn't handle correctly, leaving the WASM exports
 // undefined at runtime.
-const subductionEntry = resolve(__dirname, 'node_modules/@automerge/automerge-subduction/dist/esm/web.js');
+const subductionEntry = resolve(__dirname, 'node_modules/@automerge/subduction/dist/wrapper/esm/web.js');
 
 function getCommitSha(): string {
   try {
@@ -143,7 +143,10 @@ export default defineConfig(async () => {
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,svg,png,woff,woff2,wasm}'],
-        maximumFileSizeToCacheInBytes: 5 * 1024 * 1024, // 5 MB — WASM + worker bundle
+        // The largest file is automerge with its WASM inlined as base64: 6.4 MB on
+        // automerge 3.6. A file over the limit fails the build instead of being left
+        // out of the precache, where it would be missing offline.
+        maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
         // All drive routes are hash-based (App.tsx mounts <Router history={hashHistory}>),
         // so the SW only ever sees the base path (/ → index.html, precached + served via
         // workbox's directoryIndex). Explicitly disable the navigation fallback — vite-plugin-pwa
@@ -177,8 +180,8 @@ export default defineConfig(async () => {
       '@client/': resolve(__dirname, 'src/client') + '/',
       '@automerge/automerge/slim': automergeEntry,
       '@automerge/automerge': automergeEntry,
-      '@automerge/automerge-subduction/slim': resolve(__dirname, 'node_modules/@automerge/automerge-subduction/dist/esm/slim.js'),
-      '@automerge/automerge-subduction': subductionEntry,
+      '@automerge/subduction/slim': resolve(__dirname, 'node_modules/@automerge/subduction/dist/wrapper/esm/slim.js'),
+      '@automerge/subduction': subductionEntry,
     },
     dedupe: ['preact', '@preact/signals', '@preact/signals-core'],
   },
@@ -197,7 +200,7 @@ export default defineConfig(async () => {
       // mid-load and trigger a "new dependencies optimized, reloading" cycle on
       // first cold start. The Rolldown optimize plugin below rewrites their reserved methods.
       '@automerge/automerge-repo', '@automerge/automerge-repo-keyhive',
-      '@automerge/automerge-repo-network-websocket', '@automerge/automerge-repo-storage-indexeddb',
+      '@automerge/automerge-repo-subduction', '@automerge/automerge-repo-subduction-storage-indexeddb',
       'cbor-x',
     ],
     // Exclude automerge so the Vite automergeWasmPlugin load() hook can intercept
@@ -206,8 +209,8 @@ export default defineConfig(async () => {
     // so without this exclusion the full 2.4 MB base64 string ends up in the
     // pre-bundled chunk and OOMs the Chromium renderer during dev-mode testing.
     //
-    exclude: ['@automerge/automerge', '@automerge/automerge-subduction', '@keyhive/keyhive'],
-    // automerge-repo (2.6.0-subduction line) names Repo methods `import(...)`/`export(...)`
+    exclude: ['@automerge/automerge', '@automerge/subduction', '@keyhive/keyhive'],
+    // automerge-repo names Repo methods `import(...)`/`export(...)`
     // (reserved words); without rewriting them, vite's dev import-analysis misparses
     // `import(` as a dynamic import and corrupts the pre-bundled chunk. Fix it during
     // pre-bundling so automerge-repo stays optimized (keeping its CJS deps like

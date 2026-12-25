@@ -10,12 +10,12 @@
  */
 
 import { useState, useEffect, useRef } from 'preact/hooks';
-import type { WorkerToMain, ValidationError, MarkerField } from '../../shared/worker-protocol';
-import type { PresenceState, PeerState } from '@automerge/automerge-repo';
+import type { WorkerToMain, ValidationError, MarkerField, PresencePeer } from '../../shared/worker-protocol';
 import { deepAssign } from '../../shared/deep-assign';
 import type { RendezvousStatus } from '../../shared/rendezvous-protocol';
 export type { RendezvousStatus } from '../../shared/rendezvous-protocol';
 import { idbDelPrefix, settingGet, settingSetSync, closeDb, CACHE_PREFIX } from '../shared/idb-storage';
+import { DRIVE_STORAGE_DATABASE, LEGACY_STORAGE_DATABASE } from '../shared/databases';
 import { setFriendNamesDispatch, applyFriendNamesFromWorker } from './friend-names';
 import { setDeviceNamesDispatch, applyDeviceNamesFromWorker } from './device-names';
 import { generateDefaultDeviceName } from './lib/device-name';
@@ -681,8 +681,9 @@ export async function clearAllCaches(): Promise<void> {
 }
 
 /**
- * Nuclear reset: delete ALL local data — every IndexedDB database (automerge docs +
- * keyhive ops in 'automerge-secure', settings/doc-list/contacts in 'app-storage') and
+ * Nuclear reset: delete ALL local data — every IndexedDB database (the documents, the
+ * device key and keyhive's state in 'drive-storage', what older builds left in
+ * 'automerge-secure', settings/doc-list/contacts in 'app-storage') and
  * localStorage — then reload. The worker is terminated first so it releases its open
  * IndexedDB connections (otherwise deleteDatabase blocks). Irreversible.
  */
@@ -692,7 +693,7 @@ export async function deleteAllData(): Promise<void> {
   // (they wait for 'wiped' before reloading, so nothing reopens mid-delete).
   transport.broadcastWipe();
 
-  // Release the engine's 'automerge-secure' connections. Whichever tab owns the Worker
+  // Release the engine's own database connections. Whichever tab owns the Worker
   // terminates it — this one directly, a follower by asking the leader.
   await transport.shutdown();
   // Then close this tab's own 'app-storage' connection. Both must be released before
@@ -700,7 +701,7 @@ export async function deleteAllData(): Promise<void> {
   // pending/blocked open can't hang the reset.
   closeDb();
 
-  const known = ['app-storage', 'automerge-secure'];
+  const known = ['app-storage', DRIVE_STORAGE_DATABASE, LEGACY_STORAGE_DATABASE];
   let names = known;
   // Chromium exposes indexedDB.databases() to catch any extra/legacy DBs; Firefox doesn't.
   if (typeof (indexedDB as any).databases === 'function') {
@@ -955,12 +956,12 @@ export function restoreDocToVersion(docId: string, version: number): Promise<voi
 
 export function subscribePresence(
   docId: string,
-  onUpdate: (peers: Record<string, PeerState<PresenceState>>) => void,
+  onUpdate: (peers: Record<string, PresencePeer<any>>) => void,
 ): () => void {
   return client.subscribePresence(docId, onUpdate);
 }
 
-export function setPresence(docId: string, state: Partial<PresenceState>): void {
+export function setPresence(docId: string, state: Record<string, unknown>): void {
   fire('set-presence', { docId, state });
 }
 

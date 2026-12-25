@@ -5,26 +5,29 @@
  * (`~/code/mine/scripts/services/drive-sync/`), which runs its own long-lived
  * sync program on it. `cli.ts sync` documents that same loop.
  *
- * Storage model (see src/shared/keyhive-repo.ts + node-kvstore.ts):
- *   ${dataDir}/secure   NodeFS repo store — automerge docs AND the keyhive device
- *                       identity (so this device is stable across restarts).
- *   ${dataDir}/kv.json   app metadata — the user-group id + doc list.
+ * Storage model (see src/shared/drive-storage.ts + node-kvstore.ts):
+ *   ${dataDir}/drive.sqlite  everything the stack keeps — the device key (so this
+ *                            device is stable across restarts), keyhive's state,
+ *                            and the documents as ciphertext.
+ *   ${dataDir}/kv.json       app metadata — the user-group id + doc list.
+ *   ${dataDir}/secure        only in a data directory from before storage
+ *                            generation 3 (legacy-fs-storage.ts): never written,
+ *                            and its presence is what makes `startEngine` refuse.
  *
  * Only one engine may ever use a data directory at a time (CLAUDE.md, "Tabs &
  * the single engine").
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import { NetworkAdapter } from '@automerge/automerge-repo';
-import { WebSocketClientAdapter } from '@automerge/automerge-repo-network-websocket';
-import { NodeFSStorageAdapter } from '@automerge/automerge-repo-storage-nodefs';
 import { PRODUCTION_RELAY_URL, RELAY_PEER_ID } from '../shared/relay-identity';
+import { OfflineNetworkAdapter, RelayClientAdapter } from '../shared/net-adapter';
 import { makeWebRTCRelayAdapter } from '../shared/webrtc-relay-adapter';
 import { installOverlayIntercept, makeOverlayFrameSender } from '../shared/relay-overlay';
 import { startNodeWebRTCBridge } from './webrtc-node-bridge';
 import { DriveEngine, type DriveEngineInstance } from '../shared/drive-engine';
 import { NodeKVStore } from './node-kvstore';
-import { initSubductionNode } from './keyhive-node-shim';
+import { loadStackModulesNode, openSqliteStorage, STORAGE_FILE } from './keyhive-node-shim';
+import { legacyFsStorage } from './legacy-fs-storage';
 import { KEYS } from '../shared/storage-keys';
 import type { EngineHost, EngineNetwork } from '../shared/engine-host';
 import type { WorkerToMain } from '../shared/worker-protocol';
@@ -63,21 +66,6 @@ export class ResetRequiredError extends Error {
   constructor(message: string) { super(message); this.name = 'ResetRequiredError'; }
 }
 
-/**
- * A do-nothing NetworkAdapter for local-only use (the CLI's list/show/diff).
- * It reports ready immediately and never discovers a peer, so the repo runs purely
- * against local storage and nothing ever dials the relay. We can't pass `undefined`
- * to the keyhive bridge — it wraps whatever adapter it's given and calls `.on()`,
- * `.connect()`, `.isReady()` on it — so this stub satisfies that contract with no I/O.
- */
-class OfflineNetworkAdapter extends NetworkAdapter {
-  isReady(): boolean { return true; }
-  whenReady(): Promise<void> { return Promise.resolve(); }
-  connect(): void { /* no peers, ever */ }
-  send(): void { /* nothing to send */ }
-  disconnect(): void { /* nothing to close */ }
-}
-
 export interface HeadlessOptions {
   /** Default: resolveDataDir(). */
   dataDir?: string;
@@ -97,9 +85,18 @@ export interface HeadlessOptions {
 export interface HeadlessEngine {
   engine: DriveEngineInstance;
   kv: NodeKVStore;
-  wsAdapter: any;
+  /** The relay client (net-adapter.ts), or null when local-only. */
+  wsAdapter: RelayClientAdapter | null;
   /** Stops the in-process WebRTC bridge (null when local-only). */
   stopBridge: (() => void) | null;
+  /**
+   * Stop everything: the bridge, the engine's timers, the links and the relay
+   * socket, and close storage once what was written has been stored. For a
+   * program that goes on to do something else; one that is about to
+   * `process.exit` loses nothing by not calling it — a change is in storage by
+   * the time `changeDoc` has resolved.
+   */
+  shutdown: () => Promise<void>;
 }
 
 /** The app-metadata store of a data directory. Reading it creates no files. */
@@ -120,31 +117,28 @@ export async function startEngine(opts: HeadlessOptions): Promise<HeadlessEngine
   const log = opts.log ?? createLogger('headless');
   const dataDir = resolveDataDir(opts.dataDir);
 
-  // Initialize the subduction WASM for Node before the Repo is created (in
-  // engine.init).
-  await initSubductionNode();
-
   fs.mkdirSync(dataDir, { recursive: true });
-  const secureDir = path.join(dataDir, 'secure');
-  fs.mkdirSync(secureDir, { recursive: true });
+  // Where builds before storage generation 3 kept everything. Read, never created.
+  const legacyDir = path.join(dataDir, 'secure');
 
   const kv = new NodeKVStore(path.join(dataDir, 'kv.json'));
-  const storage = new NodeFSStorageAdapter(secureDir);
+  const storage = await openSqliteStorage(path.join(dataDir, STORAGE_FILE));
 
-  let wsAdapter: any = null;
+  let wsAdapter: RelayClientAdapter | null = null;
   let stopBridge: (() => void) | null = null;
   let network: EngineNetwork;
   if (opts.network) {
     const relayUrl = opts.relayUrl ?? process.env.DRIVE_RELAY_URL ?? PRODUCTION_RELAY_URL;
     log.info(`relay=${relayUrl} data-dir=${dataDir}`);
-    wsAdapter = new WebSocketClientAdapter(relayUrl);
+    const relay = new RelayClientAdapter(relayUrl);
+    wsAdapter = relay;
     let rdvHandler: ((frame: any) => void) | null = null;
-    const sendOverlayFrame = makeOverlayFrameSender(wsAdapter);
+    const sendOverlayFrame = makeOverlayFrameSender(relay);
 
     // Wrap the relay adapter so peers can be upgraded to direct WebRTC data
     // channels — same adapter the browser worker uses; the peer connections
     // live in the in-process werift bridge.
-    const p2pAdapter = makeWebRTCRelayAdapter(NetworkAdapter as any, wsAdapter, {
+    const p2pAdapter = makeWebRTCRelayAdapter(relay, {
       onTransportChange: (peerId, transport) => emit({ type: 'p2p-status', peerId, transport }),
       relayPeerId: RELAY_PEER_ID,
     });
@@ -152,17 +146,16 @@ export async function startEngine(opts: HeadlessOptions): Promise<HeadlessEngine
     p2pAdapter.attachPort(port1 as unknown as MessagePort);
     stopBridge = startNodeWebRTCBridge(port2 as unknown as MessagePort);
 
-    // Intercept overlay frames off the raw socket before the repo sees them.
-    installOverlayIntercept(wsAdapter, {
+    // Intercept overlay frames off the raw socket before the stack sees them.
+    installOverlayIntercept(relay, {
       onRendezvous: (frame) => rdvHandler?.(frame),
     });
 
     // Notify the engine on every socket (re)open so it re-sends its RELAY_WATCH
-    // declaration — the relay's discovery state is per-socket. The adapter's own
-    // onOpen (which sends `join`) runs first, same pattern as the browser worker.
+    // declaration — the relay's discovery state is per-socket. The adapter emits
+    // `open` after it has sent `join`, same as in the browser worker.
     let socketOpenHandler: (() => void) | null = null;
-    const origOnOpen = wsAdapter.onOpen;
-    wsAdapter.onOpen = () => { origOnOpen(); socketOpenHandler?.(); };
+    relay.on('open', () => socketOpenHandler?.());
 
     network = {
       networkAdapter: p2pAdapter,
@@ -172,7 +165,7 @@ export async function startEngine(opts: HeadlessOptions): Promise<HeadlessEngine
     };
   } else {
     // Local-only: no relay socket, no rendezvous overlay. The OfflineNetworkAdapter
-    // keeps the keyhive bridge + repo happy while guaranteeing zero network I/O.
+    // gives the stack an adapter to sit on while guaranteeing zero network I/O.
     log.info(`local-only data-dir=${dataDir}`);
     network = {
       networkAdapter: new OfflineNetworkAdapter(),
@@ -202,19 +195,28 @@ export async function startEngine(opts: HeadlessOptions): Promise<HeadlessEngine
     }
   };
 
-  const host: EngineHost = { storage, kv, network, emit };
+  const host: EngineHost = {
+    storage, legacyStorage: legacyFsStorage(legacyDir), kv, network, emit,
+    loadModules: loadStackModulesNode,
+  };
   const engine = new DriveEngine(host);
   await engine.init();
 
   if (engine.resetRequired) {
     stopBridge?.();
+    // Nothing was started on it; do not leave its worker thread behind.
+    await storage.close?.().catch(() => { /* never opened */ });
     throw new ResetRequiredError(
-      `The keyhive data in ${secureDir} was written by an older version and this one cannot read it ` +
+      `The data in ${legacyDir} was written by an older version and this one cannot read it ` +
       `(${engine.resetRequired.reason}). Nothing was changed. To continue: stop the service, move ` +
       `${dataDir} aside, and run \`accept-invite\` again with a new link from a device that has been reset.`,
     );
   }
-  return { engine, kv, wsAdapter, stopBridge };
+  const shutdown = async (): Promise<void> => {
+    stopBridge?.();
+    await engine.shutdown();
+  };
+  return { engine, kv, wsAdapter, stopBridge, shutdown };
 }
 
 /** Poll (up to `attempts` seconds) for the keyhive group graph to sync so accessible docs surface. */
