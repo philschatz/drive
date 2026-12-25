@@ -69,6 +69,15 @@ Each top-level directory under `src/` is one program or one runtime, and the bou
 - **schedule-x** for calendar rendering. It uses `@preact/signals` internally — `vite.config.ts` has `resolve.dedupe` to prevent duplicate Preact/signals instances.
 - **Automerge WASM** is base64-inlined into the bundle via a custom Vite plugin (hence the 5MB+ chunk size).
 
+**Versions held back on purpose** (tried 2026-12-24; re-check the reason before bumping):
+
+- `hyperformula` stays on 3.x. 4.0 is under a proprietary licence: the `gpl-v3` key the DataGrid passes is invalid there and every function returns `#LIC!`. 3.x remains GPLv3.
+- `preact` stays on 10 and `temporal-polyfill` on exactly 0.3.2: schedule-x names both as peers (`preact ^10`, `temporal-polyfill 0.3.2`), so they move when it does. preact 11 also fails the client type-check (a component may no longer return `ComponentChildren`) and most of the jsdom suites.
+- `typescript` stays on 6. 7 has no JS API for `ts-node` to load (every Node entry point runs on it, the scripts repo's included), `ts-jest` does not accept it, and it drops `moduleResolution: node10` and `baseUrl` from `tsconfig.json`.
+- keyhive and the automerge packages: see Keyhive.
+
+`commander` and `@noble/curves` are ESM-only and reach the Node programs through `require`, which needs Node >= 22.12 wherever those run.
+
 ### Document Design Principles
 
 Documents follow JSCalendar (RFC 8984) with modifications for CRDT collaboration:
