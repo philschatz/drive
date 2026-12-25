@@ -48,6 +48,31 @@ describe('a pair secret', () => {
   });
 });
 
+describe('the same keys', () => {
+  // Two devices only meet if they compute the same bytes, whatever build each
+  // is on — so these are pinned, not just compared with each other. Taken from
+  // @noble/curves 1.9.7; a change of curve library has to reproduce them.
+  const PKCS8 = Buffer.from('302e020100300506032b657004220420', 'hex'); // an Ed25519 seed, as PKCS#8
+  async function fixedDevice(fill: number) {
+    const privateKey = await crypto.subtle.importKey('pkcs8', Buffer.concat([PKCS8, Buffer.alloc(32, fill)]), 'Ed25519', true, ['sign']);
+    const jwk = await crypto.subtle.exportKey('jwk', privateKey);
+    return { privateKey, publicRaw: new Uint8Array(Buffer.from(jwk.x!, 'base64url')) };
+  }
+  const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString('hex');
+
+  it('give the same agreement key, pair secret and token as every build before', async () => {
+    const a = await fixedDevice(1), b = await fixedDevice(2);
+    expect(hex(a.publicRaw)).toBe('8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c');
+    const agreeA = await agreementKeyOf(a.privateKey), agreeB = await agreementKeyOf(b.privateKey);
+    expect(hex(agreeA)).toBe('58e86efb75fa4e2c410f46e16de9f6acae1a1703528651b69bc176c088bef36e');
+    expect(hex(agreeB)).toBe('a83c626bc9c38c8c201878ebb1d5b0b50ac40e8986c78793db1d4ef369fca14e');
+    const secret = await pairSecret(agreeA, b.publicRaw);
+    expect(hex(secret)).toBe('7c18c1de8c3ccea6ba274281f72a212ea68b8f84f307e1455bf66a6b66ac5931');
+    expect(hex(await pairSecret(agreeB, a.publicRaw))).toBe(hex(secret));
+    expect(await discoveryToken(secret, 20_000)).toBe('jf9InDf9WcV4cWxZbR0yjw==');
+  });
+});
+
 describe('a token', () => {
   it('is sixteen bytes that say nothing of the secret, and another sixteen the next day', async () => {
     const secret = crypto.getRandomValues(new Uint8Array(32));
