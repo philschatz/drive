@@ -17,7 +17,8 @@
  *     recognised before anything is started on the device, left byte for byte
  *     as it was, and left behind by a reset that keeps the device's identity.
  *
- * Before the next keyhive bump, capture the version being left:
+ * Before a keyhive bump, capture the version being left, unless its fixture is
+ * already there (0.11.0's is):
  *
  *   CAPTURE_KEYHIVE_PROFILE=1 npx jest tests/keyhive-compat.test.ts
  *
@@ -46,6 +47,8 @@ const plain = (v: unknown) => JSON.parse(JSON.stringify(v));
 const headsOf = (peer: HarnessPeer, handle: any): string[] => [...peer.kr.Automerge.getHeads(handle.doc())].sort();
 
 /** Versions of keyhive whose stored profiles this build must open: the ones of its own storage generation. */
+// '0.11.0' goes here at the next bump: its fixture is captured already, and
+// while 0.11.0 is the installed version the capture on the spot covers it.
 const PROFILES: string[] = [];
 /** The installed version, captured when the suite runs. */
 const INSTALLED = 'this version';
