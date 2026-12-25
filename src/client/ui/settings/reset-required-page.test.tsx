@@ -44,6 +44,13 @@ describe('ResetRequiredPage', () => {
     expect(mockResetKeyhive).not.toHaveBeenCalled();
   });
 
+  it('says before the reset what does not come back', () => {
+    // A document from before the update is brought back as a copy of its
+    // content: its earlier versions are not in the copy.
+    render(<ResetRequiredPage info={{ reason: 'storage generation 2', docCount: 3 }} />);
+    expect(screen.getByTestId('reset-history-note').textContent).toMatch(/not their version history/);
+  });
+
   it('says "1 document" for one', () => {
     render(<ResetRequiredPage info={{ reason: 'archive-format', docCount: 1 }} />);
     expect(screen.getByTestId('reset-download-backup').textContent).toMatch(/1 document and your settings/);

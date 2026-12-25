@@ -11,9 +11,10 @@ import { newPeer, waitFor } from './support/peer';
  *    projection can't carry it), and the export carries a Markdown rendering.
  *  - Full tier: the same device, moved. The export is base64 (the on-disk
  *    format, mirrors src/shared/backup.ts) because the binary storage chunks
- *    can't cross page.evaluate; Bob imports the whole device state, keeps the
- *    SAME automerge doc ids, and the doc decrypts after a real worker reboot
- *    (the page reload the UI does after a restore).
+ *    can't cross page.evaluate; Bob imports the whole device state, which is
+ *    staged and put in place by the next boot (the page reload the UI does
+ *    after a restore). Until then Bob is still Bob; after it he has Alice's
+ *    identity and the SAME document ids, and the document decrypts.
  *
  * The encode/decode helpers re-implement binToJson/binFromJson from
  * src/shared/backup.ts inline in each page.evaluate (page.evaluate can't
@@ -148,6 +149,7 @@ test('snapshot backup restores documents + settings on a fresh device', async ({
 test('full backup restores the whole device; the doc decrypts after a reboot', async ({ browser }) => {
   const alice = await newPeer(browser, 'alice');
   const bob = await newPeer(browser, 'bob');
+  let aliceClosed = false;
   try {
     const { docId } = await alice.call(
       'createDoc',
@@ -183,6 +185,14 @@ test('full backup restores the whole device; the doc decrypts after a reboot', a
       return JSON.stringify(binToJson(payload));
     });
 
+    // Alice's device is the one being moved: it is gone before its copy starts
+    // (one engine per identity).
+    const aliceIdentity = await alice.call('getIdentity');
+    await alice.close();
+    aliceClosed = true;
+    const bobIdentity = await bob.call('getIdentity');
+    expect(bobIdentity.agentId).not.toBe(aliceIdentity.agentId);
+
     // Bob restores the whole device: same automerge doc ids, same identity.
     const result = await bob.page.evaluate(async (json) => {
       const binFromJson = (v: any): any => {
@@ -204,15 +214,13 @@ test('full backup restores the whole device; the doc decrypts after a reboot', a
     }, json);
     expect(result.reload).toBe(true);
 
-    // The SAME doc id is back (unlike the snapshot tier, nothing is recreated).
-    await waitFor(
-      () => bob.call('fetchDocList'),
-      (l) => l.some((e) => e.id === docId),
-      { label: 'bob lists the restored doc id' }
-    );
+    // Nothing has changed under the running engine: the restore is staged, and
+    // the boot after the reload puts it in place.
+    expect((await bob.call('getIdentity')).agentId).toBe(bobIdentity.agentId);
+    expect((await bob.call('fetchDocList')).some((e) => e.id === docId)).toBe(false);
 
-    // The UI reloads after a restore; the rebooted worker must boot from the
-    // restored keyhive data and still decrypt the doc.
+    // The UI reloads after a restore; the rebooted worker applies it, boots
+    // from the restored keyhive data and decrypts the doc.
     await bob.page.reload();
     await bob.page.waitForFunction(() => !!(window as any).__drive, undefined, { timeout: 60_000 });
     await bob.page.evaluate(() =>
@@ -228,8 +236,10 @@ test('full backup restores the whole device; the doc decrypts after a reboot', a
       (r) => r.result === 'Chores',
       { label: 'doc decrypts after reboot' }
     );
+    // The same device as the one the backup was taken from.
+    expect((await bob.call('getIdentity')).agentId).toBe(aliceIdentity.agentId);
   } finally {
-    await alice.close();
+    if (!aliceClosed) await alice.close();
     await bob.close();
   }
 });

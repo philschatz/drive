@@ -4,8 +4,10 @@ import { resolve } from 'node:path';
 import { waitFor } from './support/peer';
 
 /**
- * A device whose saved keyhive state was written by the previous keyhive
- * generation: reset screen → backup → reset → import → documents back.
+ * A device whose saved state was written by an earlier storage generation
+ * (src/shared/keyhive-format.ts): reset screen → backup → reset → import →
+ * documents back. The old state is in the database the old builds used; this
+ * build keeps its own beside it and never writes the old one.
  *
  * Needs a real browser: the whole point is real IndexedDB contents surviving a
  * real worker boot and two real reloads. The old-format state cannot be made
@@ -81,6 +83,7 @@ test('an old-format profile is offered a backup and a reset, and gets its docume
     await page.goto('/');
     await expect(page.getByTestId('reset-required')).toBeVisible({ timeout: 60_000 });
     await expect(page.getByTestId('reset-download-backup')).toContainText('3 documents and your settings');
+    await expect(page.getByTestId('reset-history-note')).toContainText('not their version history');
     // Nothing was touched: the old archive, ops and prekey secrets are all still there.
     const before = await keyhiveKeys(page);
     expect(before.some((k) => k.startsWith('keyhive-db|/archives/'))).toBe(true);
@@ -110,7 +113,9 @@ test('an old-format profile is offered a backup and a reset, and gets its docume
     await page.evaluate(() => Promise.all([(window as any).__drive.workerReady, (window as any).__drive.keyhiveReady]));
     await expect(page.getByTestId('reset-required')).toHaveCount(0);
 
-    // Same device: the key survived, so the agentId — and with it the device's name — is unchanged.
+    // The old keyhive state is gone from the old database; the documents in it are not.
+    expect(await keyhiveKeys(page)).toEqual([]);
+    // Same device: the key was carried over, so the agentId — and with it the device's name — is unchanged.
     const identity = await page.evaluate(() => (window as any).__drive.getIdentity());
     expect(identity.agentId).toBe(fixture.agentId);
     expect(await page.evaluate(() => (window as any).__drive.fetchDocList())).toEqual([]);
@@ -125,6 +130,7 @@ test('an old-format profile is offered a backup and a reset, and gets its docume
     await chooser.setFiles(backupPath!);
     const confirm = page.getByTestId('confirm-backup-snapshot-import');
     await expect(confirm).toBeVisible();
+    await expect(page.getByTestId('backup-import-older')).toContainText('without their version history');
     await expect(page.getByTestId('backup-import-stale-friends')).toBeVisible();
     await Promise.all([
       page.waitForEvent('load'), // the restore reloads the page

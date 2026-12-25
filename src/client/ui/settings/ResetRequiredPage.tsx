@@ -89,6 +89,12 @@ export function ResetRequiredPage({ info }: { info: ResetRequiredInfo }) {
         Backup. You'll need to link your other devices and add friends again.
       </SettingsProse>
       <SettingsProse>
+        <span data-testid="reset-history-note">
+          Imported documents keep their content, but not their version history from before
+          this update.
+        </span>
+      </SettingsProse>
+      <SettingsProse>
         Already restored on another device? Skip the backup: reset, then link this device.
       </SettingsProse>
 
