@@ -7,18 +7,18 @@ Each top-level directory under `src/` is one program or one runtime, and the bou
 **Node programs** (three separate entry points, no shared process):
 
 - `src/relay/` — the stateless WebSocket relay (`relay.ts`), the production SPA host (`serve.ts`), and the Vite dev plugin that embeds the relay in the dev server (`relay-plugin.ts`)
-- `src/bitrot-caldav/` — the CalDAV bridge: RFC 4791 handler, `/dav` + `/admin` routes, and the ICS↔JMAP `parser.ts` / `serializer.ts`. Depends on `src/relay` (it embeds one) and on `src/cli` (the Node WASM bootstrap, `keyhive-node-shim.ts`)
-- `src/cli/` — the headless drive peer: `cli.ts` (accept-invite, list/show/diff, and `sync`, the reference long-running loop) over `headless.ts`, the importable engine bootstrap (data dir, relay + WebRTC wiring; no import-time side effects). The scripts repo's drive-sync service (`../scripts/services/drive-sync/`) runs its own sync program on `headless.ts` — keep its exports stable. Also here: the JSON-file KVStore, the Node WASM bootstrap (`keyhive-node-shim.ts` — it initialises subduction; keyhive needs nothing), and the Node half of the WebRTC upgrade (`webrtc-node-bridge.ts` + the werift driver `werift-rtc.ts`)
+- `src/bitrot-caldav/` — the CalDAV bridge: RFC 4791 handler, `/dav` + `/admin` routes, and the ICS↔JMAP `parser.ts` / `serializer.ts`. Depends on `src/relay` (it embeds one) and on `src/cli` (how a Node program loads the stack and opens its storage: `keyhive-node-shim.ts`, `legacy-fs-storage.ts`)
+- `src/cli/` — the headless drive peer: `cli.ts` (accept-invite, list/show/diff, and `sync`, the reference long-running loop) over `headless.ts`, the importable engine bootstrap (data dir, relay + WebRTC wiring; no import-time side effects). The scripts repo's drive-sync service (`../scripts/services/drive-sync/`) runs its own sync program on `headless.ts` — keep its exports stable. Also here: the JSON-file KVStore, how a Node program loads the stack and opens its storage (`keyhive-node-shim.ts`: a native import of keyhive, automerge and the Repo, and the SQLite file `drive.sqlite` in the data directory), the reader of what an older version left in `secure/` (`legacy-fs-storage.ts`), and the Node half of the WebRTC upgrade (`webrtc-node-bridge.ts` + the werift driver `werift-rtc.ts`)
 
 **Browser** (`src/client/`) — split by *thread*, because the two halves cannot import each other:
 
 - `src/client/ui/` — everything Preact/DOM. `main.tsx`, `App.tsx`, `worker-api.ts` (the main thread's handle on the worker), `tab-transport.ts`/`tab-router.ts`/`multi-tab.ts` (the cross-tab layer — see Tabs & the single engine), `webrtc-bridge.ts`, and the feature dirs: `doc-plugins/` (`calendar/`, `tasks/`, `datagrid/`, `counters/`, `sentences/`, `kitchen/`, `timeline/`, `practice/` + the registry `index.ts`/`types.ts`), `home/`, `source/`, `friends/`, `sharing/`, `settings/`, `debug/`, `components/`, `lib/`, and `common/` (shared UI hooks + components)
 - `src/client/worker/` — the Web Worker: `automerge-worker.ts` and the things only it loads (`idb-kvstore.ts`)
-- `src/client/shared/` — the small set of modules genuinely used by *both* threads: `idb-storage.ts`, `worker-client.ts`, `tab-channel.ts`
+- `src/client/shared/` — the small set of modules genuinely used by *both* threads: `idb-storage.ts`, `worker-client.ts`, `tab-channel.ts`, `databases.ts` (the IndexedDB database names), `legacy-idb-storage.ts` (the reader of the database an older version left)
 - `src/client/assets/` — `globals.css` and `public/` (favicon, PWA icons). `index.html` stays at `src/client/` because it is Vite's root entry
 - `src/client/tests-pw/` — Playwright E2E (editor UI specs + two-peer sync harness)
 
-**Portable** (`src/shared/`) — code with no DOM and no Preact, imported by the browser *and* the Node programs: `drive-engine.ts`, `keyhive-repo.ts`/`keyhive-ops.ts`, `jq.ts`, `worker-protocol.ts`, `schemas/`, the WebRTC upgrade stack (`webrtc-relay-adapter.ts`, `webrtc-bridge-core.ts`, `webrtc-chunk.ts`, `ice-config.ts` — see Sync & Networking), the secure channel between devices (`secure-channel.ts`), encrypted document sync (`subduction-links.ts`, `subduction-interceptor.ts`, `subduction-policy.ts`, `subduction-scope.ts`, `subduction-storage-guard.ts`, `subduction-signer.ts`, `keyhive-only-adapter.ts` — see Sync & Networking), the overlay-frame plumbing (`relay-overlay.ts`), the Timeline's date reasoning (`timeline/` — see Timeline), the Practice type's scoring and question choice (`practice/` — see Practice), and the small utilities. `tests/` holds the repo-root Jest suites.
+**Portable** (`src/shared/`) — code with no DOM and no Preact, imported by the browser *and* the Node programs: `drive-engine.ts`, `keyhive-repo.ts`/`keyhive-ops.ts`, `jq.ts`, `worker-protocol.ts`, `schemas/`, the WebRTC upgrade stack (`webrtc-relay-adapter.ts`, `webrtc-bridge-core.ts`, `webrtc-chunk.ts`, `ice-config.ts` — see Sync & Networking), the secure channel between devices (`secure-channel.ts`), the links documents sync over (`subduction-links.ts`, `ephemeral-frames.ts`, `record-batching.ts`, the adapter base `net-adapter.ts` — see Sync & Networking), storage (`drive-storage.ts` is what the backend stores in; `legacy-storage.ts`, `keyhive-format.ts` and `full-restore.ts` are the earlier generations, the reset and the staged restore — see Keyhive), the overlay-frame plumbing (`relay-overlay.ts`), the Timeline's date reasoning (`timeline/` — see Timeline), the Practice type's scoring and question choice (`practice/` — see Practice), and the small utilities. `tests/` holds the repo-root Jest suites.
 
 **The one rule that matters:** `src/shared/**` must never import from `src/client/**`, and `src/client/ui` and `src/client/worker` must never import each other — including type-only imports, which are invisible at runtime and so would never fail loudly. Anything two of them need goes in `src/client/shared` (browser APIs allowed) or `src/shared` (portable). Adding a doc type means a `plugin.tsx` in `ui/doc-plugins/<type>/` plus a schema core in `src/shared/schemas/`, each registered in its list (`DOC_PLUGINS` in `doc-plugins/index.ts`, `SCHEMA_PLUGINS` in `schemas/index.ts` — `doc-plugins.test.tsx` fails if they drift).
 
@@ -49,7 +49,7 @@ Each top-level directory under `src/` is one program or one runtime, and the bou
 - **Preact** (not React) with `@preact/preset-vite` for JSX. Radix UI components work via preact/compat aliases.
 - **Tailwind CSS v4** via `@tailwindcss/vite` plugin. Theme tokens in `src/client/assets/globals.css`.
 - **schedule-x** for calendar rendering. It uses `@preact/signals` internally — `vite.config.ts` has `resolve.dedupe` to prevent duplicate Preact/signals instances.
-- **Automerge WASM** is base64-inlined into the bundle via a custom Vite plugin (hence the 5MB+ chunk size).
+- **Automerge WASM** is base64-inlined into the bundle via a custom Vite plugin: a 6.3 MB chunk, which is why `vite.config.ts` raises the PWA precache limit to 8 MB (a chunk over the limit fails the build, so that it is never silently missing offline).
 
 **Versions held back on purpose** (tried 2026-12-24; re-check the reason before bumping):
 
@@ -58,7 +58,7 @@ Each top-level directory under `src/` is one program or one runtime, and the bou
 - `typescript` stays on 6. 7 has no JS API for `ts-node` to load (every Node entry point runs on it, the scripts repo's included), `ts-jest` does not accept it, and it drops `moduleResolution: node10` and `baseUrl` from `tsconfig.json`.
 - keyhive and the automerge packages: see Keyhive.
 
-`commander` and `@noble/curves` are ESM-only and reach the Node programs through `require`, which needs Node >= 22.12 wherever those run.
+`commander` and `@noble/curves` are ESM-only and reach the Node programs through `require`, which needs Node >= 22.12 wherever those run; the SQLite storage adapter uses `node:sqlite`, which makes it 22.13 (`engines` in `package.json`).
 
 ### Document Design Principles
 

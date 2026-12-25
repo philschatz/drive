@@ -70,6 +70,9 @@ Detail: `docs/claude/keyhive.md`.
 - keyhive, its bridge and the automerge packages are pinned **exactly**. Do not bump them without reading the file: a newer keyhive can fail to read stored documents
 - Never bypass `KeyhiveOps.assertManageable`: revoking a group's founder leaves the group with no members, for everyone
 - `src/shared/keyhive-repo.ts` is the only import of the bridge; every keyhive call is in `src/shared/keyhive-ops.ts`
+- Create a document through the engine or `KeyhiveRepo.createDocument` / `importDocument`, never `repo.create`: that is where the user group becomes its co-root
+- A document is signed and stored only as ciphertext. A saved binary (`Automerge.save`) is read with `KeyhiveRepo.readSaved`, not `Automerge.load`
+- Storage is on its third generation, in its own place (`drive-storage` in the browser, `drive.sqlite` on disk). What older versions stored is read only through `LegacyStorage` and never written
 
 ## Key Conventions
 
@@ -86,7 +89,7 @@ Detail: `docs/claude/keyhive.md`.
 ## Testing
 
 - **Playwright is only for tests that need two browsers/tabs or a genuinely browser-only runtime.** Single-browser tests belong in Jest (jsdom)
-- `*.test.ts` runs in node, `*.test.tsx` in jsdom. Jest runs the real keyhive WASM and bridge; two real peers fit in Jest with `tests/support/two-peer-harness.ts`
+- `*.test.ts` runs in node, `*.test.tsx` in jsdom. Jest runs the real keyhive WASM and bridge; two real peers fit in Jest with `tests/support/two-peer-harness.ts`, and a whole real engine with `tests/support/real-engine.ts`. Prefer those to a stubbed engine for anything that stores, signs or encrypts: stubs passed while a backup could not be read back
 - UI container tests mock `worker-api` with `src/client/ui/__mocks__/worker-api.ts`. Use the `md-text-field.tsx` / `md-select.tsx` wrappers, not raw `md-*` fields, and bind `input`, never `change`
 - Setting `PW_PORT` reuses a running server and skips the build, so a stale `dist/` gives false failures. Leave it unset
 - **Throwaway files are named `tmp-*`** (gitignored; the repo auto-commits everything else). A probe spec is `tmp-<name>.probe.spec.ts`

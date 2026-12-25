@@ -24,8 +24,8 @@ function envInt(name: string, fallback: number): number {
 /**
  * Largest WebSocket frame the relay will accept (`RELAY_MAX_PAYLOAD_BYTES`).
  *
- * The relay forwards whole automerge-repo protocol messages, and the initial
- * sync of a large document arrives as a single message that can be tens of MB.
+ * The relay forwards whole messages between peers, and the first sync of a
+ * large document can arrive as a single message of tens of MB.
  * 64 MiB comfortably fits that while still bounding what one hostile frame can
  * make the process allocate; `ws` itself closes the connection (1009) when a
  * frame exceeds it.
