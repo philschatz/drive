@@ -7,7 +7,7 @@ import { resolve } from 'node:path';
 import { makeMemStorage, makeMemKv, type MemStorage } from './mem-storage';
 
 /** Undo the on-disk backup encoding: `{ __driveBin: <base64> }` → Uint8Array. */
-function binFromJson(v: any): any {
+export function binFromJson(v: any): any {
   if (Array.isArray(v)) return v.map(binFromJson);
   if (v && typeof v === 'object') {
     if (typeof v.__driveBin === 'string') return Uint8Array.from(Buffer.from(v.__driveBin, 'base64'));

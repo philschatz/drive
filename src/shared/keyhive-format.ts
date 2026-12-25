@@ -28,6 +28,46 @@ import { DRIVE_SETTINGS_TYPE } from './schemas/drive-settings';
  *   1 — alpha.58 and earlier: bincode. Never marked (the marker postdates it).
  *   2 — keyhive >= 0.6: framed formats; an archive starts `KHIV` + format byte.
  * Bump when a keyhive upgrade again cannot read what the previous one wrote.
+ *
+ * TODO(keyhive-0.11): the next generation, and why keyhive stops at 0.9.0.
+ * Measured 2026-12-24 with tests/keyhive-compat.test.ts and a byte-level probe
+ * between raw keyhives of each version:
+ *
+ *   0.8.0 … 0.9.0  One generation. Archives (`KHIV` v4), events, contact cards
+ *                  and ciphertext (`KHE` v1) are read both ways, so devices on
+ *                  either version sync with each other.
+ *   0.10.0, 0.10.1 Ciphertext becomes `KHE` v2 and v1 is no longer decoded
+ *                  ("cannot decode Encrypted: kind 0x45 at version 1 is not
+ *                  supported"), in both directions. The archive is unchanged,
+ *                  so a device boots and lists the right members — and every
+ *                  commit already in a sync store is unreadable to whoever is
+ *                  handed it: a member or device added later never loads the
+ *                  document. The archive magic below does NOT see this break;
+ *                  a detector for it reads a blob's header
+ *                  (`subduction-interceptor/blobs/…`, 4th byte).
+ *   0.11.0         Archives become `KHA` v4 (no `KHIV` reader) as well.
+ *
+ * So anything past 0.9.0 is generation 3, and 0.11.0 comes only with bridge
+ * >= 0.9 on automerge-repo 3.0, where the bridge is a different design: a
+ * `KeyhiveBackend` given to `new Repo({ backend })` that encrypts and syncs
+ * documents itself (state under `keyhive/archive`, `keyhive/events/`,
+ * `keyhive/prekey-secrets`). None of what keyhive-repo.ts calls on today's
+ * bridge exists in it. To settle before starting:
+ *   - it creates a document with this device as its only admin; the app needs
+ *     the user group as a co-root from creation (KeyhiveOps.mintDocument);
+ *   - transports become subduction `dial`/`accept` adapters, where the secure
+ *     channel, the relay and the WebRTC adapter sit on automerge-repo's
+ *     classic NetworkAdapter and its peerIds; sync servers are keyhive members
+ *     with `Relay` power, where this app's relay is a member of nothing;
+ *   - presence would ride its `ephemeral` extension, which is not encrypted;
+ *   - subduction-{links,scope,policy,interceptor,storage-guard}.ts and
+ *     keyhive-only-adapter.ts are what the backend replaces — each guards
+ *     something (members-only offers, the storage guard's compaction race)
+ *     that has to be shown to hold there before it is deleted;
+ *   - the sync store could be rebuilt from each device's own plaintext copy
+ *     instead of a full reset, since only ciphertext and the archive change.
+ * Capture a profile on the version being left first (keyhive-compat.test.ts
+ * says how): it is the only way to test the step afterwards.
  */
 export const KEYHIVE_STORAGE_GENERATION = 2;
 

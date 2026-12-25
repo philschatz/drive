@@ -173,6 +173,12 @@ export interface StartPeerOptions {
    */
   reloadOf?: HarnessPeer;
   /**
+   * Boot from a profile that was stored earlier — by another process, or by
+   * another version of keyhive (tests/support/keyhive-profile.ts): its storage,
+   * the user group its key-value store named, and the linked devices it remembered.
+   */
+  profile?: { storage: MemStorage; groupId: string; linked?: LinkedDevices };
+  /**
    * Leave every wait at what the app ships with (keyhive's 2 s sync interval
    * and share-config debounce, the channel's and links' own retries) instead
    * of the short ones tests normally run on. For a test that measures what a
@@ -194,8 +200,8 @@ export interface StartPeerOptions {
 }
 
 export async function startPeer(name: string, relayUrl: string, opts: StartPeerOptions = {}): Promise<HarnessPeer> {
-  const storage = opts.reloadOf?.storage ?? makeMemStorage();
-  let userGroupId: string | null = opts.reloadOf?.groupId ?? null;
+  const storage = opts.reloadOf?.storage ?? opts.profile?.storage ?? makeMemStorage();
+  let userGroupId: string | null = opts.reloadOf?.groupId ?? opts.profile?.groupId ?? null;
 
   // The CLI's adapter stack (src/cli/cli.ts), minus the WebRTC bridge.
   const ws: any = new WebSocketClientAdapter(relayUrl, 200);
@@ -235,7 +241,7 @@ export async function startPeer(name: string, relayUrl: string, opts: StartPeerO
   let kr: KeyhiveRepo | null = null;
   let declared: RelayTokenFrame | null = null;
   // Devices remembered from a link, which the engine keeps in its key-value store.
-  let linked: LinkedDevices = { ...(opts.reloadOf?.linkedDevices() ?? {}) };
+  let linked: LinkedDevices = { ...(opts.reloadOf?.linkedDevices() ?? opts.profile?.linked ?? {}) };
   let watching = false;
   // What the engine's refreshRelayWatch does: declare the tokens, if they changed.
   const declare = async (): Promise<void> => {
