@@ -39,14 +39,9 @@ const changes = [
 let failed = false;
 for (const change of changes) {
   const path = root + change.file;
-  let source;
-  try {
-    source = readFileSync(path, 'utf8');
-  } catch {
-    // Not installed (an install that left this package out): nothing to change.
-    console.log(`patch-deps: ${change.file} is not installed; skipped`);
-    continue;
-  }
+  // A package that is not installed throws here, and fails the install: the
+  // app must not run without the change, and a "skipped" line is not read.
+  const source = readFileSync(path, 'utf8');
   if (source.includes(change.replace)) continue; // already applied
   if (source.split(change.find).length !== 2) {
     console.error(`patch-deps: cannot apply "${change.why}" to ${change.file}: the code it changes is not there.`);
