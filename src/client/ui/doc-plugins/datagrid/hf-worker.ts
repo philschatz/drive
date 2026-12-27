@@ -15,6 +15,7 @@ import { sampleDistribution, computeStats, type DistributionInfo, type Distribut
 import { sheetStructureChanged, changedCellKeys, planMonteCarloBudget } from './hf-diff';
 import { parseInternal, extractCellRefs, type FormulaAST, type CellRef } from './formula-parser';
 import { listChoices, MAX_CHOICES } from './data-validation';
+import { CHART_MAX_CELLS, type ChartData } from './charts';
 import { createLogger } from '../../../../shared/logger';
 
 const log = createLogger('hf-worker');
@@ -54,13 +55,22 @@ interface ValidationListMsg {
   source: { sheetId: string; rangeRowStart: string; rangeRowEnd: string; rangeColStart: string; rangeColEnd: string };
 }
 
+/** A chart whose values are read from its source (sheet.charts). */
+interface ChartMsg {
+  id: string;
+  source: { sheetId: string; seriesIn: 'rows' | 'columns'; labelLine?: string; nameLine?: string; valueStart: string; valueEnd: string };
+  /** The series' line ids, in stacking order. */
+  series: string[];
+}
+
 type MainToHf =
   | { type: 'init'; port: MessagePort }
   | { type: 'watch'; docId: string; activeSheet: string }
   | { type: 'unwatch' }
   | { type: 'set-cell'; sheetId: string; rowId: string; colId: string; value: string }
   | { type: 'eval-cond-formats'; rules: CondFormatRuleMsg[] }
-  | { type: 'eval-validation-lists'; rules: ValidationListMsg[] };
+  | { type: 'eval-validation-lists'; rules: ValidationListMsg[] }
+  | { type: 'eval-charts'; charts: ChartMsg[] };
 
 // --- State ---
 
@@ -92,6 +102,19 @@ let pendingCondFormatRules: CondFormatRuleMsg[] = [];
 // computed here, where the main thread — which loads only the active sheet —
 // cannot.
 let pendingValidationRules: ValidationListMsg[] = [];
+
+// The charts the main thread is showing. Like a dropdown's source, a chart's
+// cells are usually on another sheet (often a hidden one built to feed it),
+// which is loaded as a dependency while the chart is listed here.
+let pendingCharts: ChartMsg[] = [];
+
+// True from asking for a new set of dependency sheets until they arrive.
+// Dependencies load in rounds: a sheet that arrives may name further sheets,
+// which are asked for next. HF is rebuilt after every round, so cells show
+// what is known so far and correct themselves. A chart is not posted until the
+// last round: on a large workbook the rounds took 90 s, and the panel drew
+// one series of fourteen, then bars missing a total, as if those were the data.
+let depsAwaited = false;
 
 /** Merge formula cells and dep cells into a unified view per sheet. */
 function getMergedSheetData(): Map<string, SheetInfo> {
@@ -410,6 +433,8 @@ function evaluateAndPost(runMC: boolean) {
 
   if (pendingValidationRules.length > 0) evaluateValidationLists(merged);
 
+  if (pendingCharts.length > 0) evaluateCharts(merged);
+
   // Auto-run Monte Carlo only after a full rebuild (registry is populated then).
   if (runMC) {
     const registry = getDistributionRegistry();
@@ -458,6 +483,65 @@ function evaluateValidationLists(merged: Map<string, SheetInfo>) {
   }
   if (truncated) log.warn(`Dropdowns: a source over ${VALIDATION_MAX_SOURCE_CELLS} cells or ${MAX_CHOICES} choices was skipped`);
   (self as any).postMessage({ type: 'validation-lists', lists });
+}
+
+/**
+ * Each chart's values: a number per series per bar, as computed (so a value
+ * can be summed and scaled — the cell's display text could not), and the
+ * labels and series names as the grid shows them. A cell with no number —
+ * blank, text, an error — is null and draws nothing. A chart whose sheet or
+ * value span is not loaded gets no entry, and the panel keeps waiting; a
+ * series whose line is gone is left out. One past the cell budget is skipped.
+ * Nothing is posted while dependency sheets are still on their way
+ * (`depsAwaited`): the panel waits for numbers it can stand behind.
+ */
+function evaluateCharts(merged: Map<string, SheetInfo>) {
+  if (!hf || depsAwaited) return;
+  const charts: Record<string, ChartData> = {};
+  let skipped = 0;
+  for (const chart of pendingCharts) {
+    const { source } = chart;
+    const sheet = sheetOrder.indexOf(source.sheetId);
+    const info = merged.get(source.sheetId);
+    if (sheet === -1 || !info) continue;
+    const byRows = source.seriesIn === 'rows';
+    const seriesAt = new Map((byRows ? info.rows : info.cols).map((id, i) => [id, i]));
+    const valueAt = new Map((byRows ? info.cols : info.rows).map((id, i) => [id, i]));
+    const v0 = valueAt.get(source.valueStart);
+    const v1 = valueAt.get(source.valueEnd);
+    if (v0 === undefined || v1 === undefined || v1 < v0) continue;
+    const bars = v1 - v0 + 1;
+    if ((chart.series.length + 1) * (bars + 1) > CHART_MAX_CELLS) { skipped++; continue; }
+
+    const addr = (line: number, across: number) => (byRows ? { sheet, row: line, col: across } : { sheet, row: across, col: line });
+    const text = (line: number, across: number): string | null => {
+      const a = addr(line, across);
+      const raw = hf!.getCellValue(a);
+      if (raw === null || typeof raw === 'object') return null;
+      const shown = formatCellValue(a).value;
+      return shown === null || shown === '' ? null : String(shown);
+    };
+    const number = (line: number, across: number): number | null => {
+      const raw = hf!.getCellValue(addr(line, across));
+      return typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
+    };
+
+    const labelLine = source.labelLine === undefined ? undefined : seriesAt.get(source.labelLine);
+    const nameLine = source.nameLine === undefined ? undefined : valueAt.get(source.nameLine);
+    const labels: (string | null)[] = [];
+    for (let i = 0; i < bars; i++) labels.push(labelLine === undefined ? null : text(labelLine, v0 + i));
+    const series: ChartData['series'] = [];
+    for (const id of chart.series) {
+      const line = seriesAt.get(id);
+      if (line === undefined) continue;
+      const values: (number | null)[] = [];
+      for (let i = 0; i < bars; i++) values.push(number(line, v0 + i));
+      series.push({ id, name: nameLine === undefined ? null : text(line, nameLine), values });
+    }
+    charts[chart.id] = { labels, series };
+  }
+  if (skipped > 0) log.warn(`Charts: ${skipped} over ${CHART_MAX_CELLS} cells skipped`);
+  (self as any).postMessage({ type: 'chart-data', charts });
 }
 
 /** Full rebuild + evaluate. Use for structural changes and initial load. */
@@ -677,6 +761,11 @@ function resolveDeps(): boolean {
     if (rule.source.sheetId !== activeSheetId) newDepSheets.add(rule.source.sheetId);
   }
 
+  // So are a chart's values.
+  for (const chart of pendingCharts) {
+    if (chart.source.sheetId !== activeSheetId) newDepSheets.add(chart.source.sheetId);
+  }
+
   // Check if set of dependency sheets changed
   let changed = newDepSheets.size !== depCells.size;
   if (!changed) {
@@ -695,6 +784,7 @@ function resolveDeps(): boolean {
     if (query) {
       depsSubId = subscribe(query);
     }
+    depsAwaited = depsSubId !== 0;
   }
 
   return changed;
@@ -731,7 +821,12 @@ function handlePortMessage(e: MessageEvent) {
     }
   } else if (msg.subId === depsSubId) {
     // Dependency cells (any sheet, including active)
-    if (msg.error || !msg.result) return;
+    depsAwaited = false;
+    if (msg.error || !msg.result) {
+      // The sheets are not coming: a chart is drawn from what there is.
+      if (hf && formulaData) evaluateCharts(getMergedSheetData());
+      return;
+    }
     const sheets = msg.result as Record<string, SheetInfo>;
     let newRefsFound = false;
     for (const [sid, info] of Object.entries(sheets)) {
@@ -751,6 +846,7 @@ function unsubscribeAll() {
   unsubscribe(depsSubId);
   formulaSubId = 0;
   depsSubId = 0;
+  depsAwaited = false;
   formulaData = null;
   depsData.clear();
   depCells.clear();
@@ -816,5 +912,15 @@ self.onmessage = (e: MessageEvent<MainToHf>) => {
     // A new source sheet subscribes it; its data arriving rebuilds and evaluates.
     // Otherwise the lists can be read from what HF already holds.
     if (formulaData && !resolveDeps() && hf) evaluateValidationLists(getMergedSheetData());
+  }
+
+  if (msg.type === 'eval-charts') {
+    // No charts before and none now (every sheet says so when it opens):
+    // nothing to read, and nothing to tell.
+    if (msg.charts.length === 0 && pendingCharts.length === 0) return;
+    pendingCharts = msg.charts;
+    // As for dropdowns: a source sheet not loaded yet is subscribed, and its
+    // data arriving rebuilds and evaluates.
+    if (formulaData && !resolveDeps() && hf) evaluateCharts(getMergedSheetData());
   }
 };

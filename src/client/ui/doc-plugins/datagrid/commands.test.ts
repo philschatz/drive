@@ -397,7 +397,7 @@ describe('linePlugin factory', () => {
       'cut', 'copy', 'paste',
       null, 'insert-row-above',
       'insert-col-left', null, 'delete-rows', 'delete-cols',
-      null, 'clear-formatting', 'edit-dropdown',
+      null, 'clear-formatting', 'edit-dropdown', 'chart',
     ]);
   });
 
@@ -563,5 +563,38 @@ describe('dropdown commands', () => {
     expect(useGridCommands(state, ctx).dispatchKey(altDown().event, false)).toBe(false);
     expect(openChoicePicker).not.toHaveBeenCalled();
     expect(useGridCommands(state, ctx).resolveById('edit-dropdown').isEnabled).toBe(false);
+  });
+});
+
+describe('chart command', () => {
+  const harness = (selectedHasChart: boolean, canEdit = true) => {
+    const h = makeHarness({
+      rows: [{ id: 'r0', index: 1 }],
+      cols: [{ id: 'c0', index: 1 }],
+      selectedCell: [0, 0],
+    });
+    h.state.canEdit = canEdit;
+    h.state.selectedHasChart = selectedHasChart;
+    const openChart = jest.fn();
+    Object.assign(h.ctx, { openChart });
+    return { ...h, openChart };
+  };
+
+  it('names what it will do: show the cell\'s chart, or start a new one', () => {
+    for (const has of [false, true]) {
+      const { state, ctx, openChart } = harness(has);
+      const entry = useGridCommands(state, ctx).resolveById('chart');
+      expect(entry.label).toBe(has ? 'Show chart' : 'Chart…');
+      expect(entry.isEnabled).toBe(true);
+      entry.execute();
+      expect(openChart).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('read-only: a chart can be shown, but not started', () => {
+    const shown = harness(true, false);
+    expect(useGridCommands(shown.state, shown.ctx).resolveById('chart').isEnabled).toBe(true);
+    const none = harness(false, false);
+    expect(useGridCommands(none.state, none.ctx).resolveById('chart').isEnabled).toBe(false);
   });
 });

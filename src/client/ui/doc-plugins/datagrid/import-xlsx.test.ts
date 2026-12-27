@@ -192,6 +192,43 @@ describe('importXlsxFile', () => {
     expect(Object.values(sheet.formats ?? {})).toHaveLength(1);
   }, 60_000);
 
+  // Seen in a Google export: one sheet's formatting came to 39,094 ranges. Sent
+  // as one change (6 MB) it took the engine half a minute, which is its limit
+  // for answering one, so the import failed or not by a second or two. Cells
+  // were already sent 2,000 at a time.
+  it('sends a sheet\'s formats in batches, as it does its cells', async () => {
+    const ROWS = 70, COLS = 60;
+    const file = await workbookFile(wb => {
+      const ws = wb.addWorksheet('Checks');
+      ws.getCell(ROWS, COLS).value = 'end';
+      // A checkerboard: no two filled cells share an edge, so none merge into a range.
+      for (let r = 1; r <= ROWS; r++) {
+        for (let c = 1; c <= COLS; c++) {
+          if ((r + c) % 2 === 0) ws.getCell(r, c).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFF00' } };
+        }
+      }
+    });
+    const real = api.updateDoc;
+    const sent: number[] = [];
+    const spy = jest.spyOn(api, 'updateDoc').mockImplementation(((id: string, fn: any, ...args: any[]) => {
+      if (/\.formats\b/.test(String(fn))) sent.push(Object.keys(args[args.length - 1]).length);
+      return (real as any)(id, fn, ...args);
+    }) as any);
+    try {
+      const doc = mock.__getDoc(await importXlsxFile(file, jest.fn()));
+      const [, sheet] = sheetNamed(doc, 'Checks');
+      const formats = Object.values(sheet.formats) as any[];
+      expect(formats).toHaveLength(ROWS * COLS / 2);
+      // Every range arrived, each with its own place in the order.
+      expect(new Set(formats.map(f => f.index)).size).toBe(formats.length);
+      expect(sent.reduce((a, b) => a + b, 0)).toBe(formats.length);
+      expect(Math.max(...sent)).toBeLessThanOrEqual(2000);
+      expect(validateDocument(doc)).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
+  }, 60_000);
+
   // The picker offered .csv for months, and every one failed: it went to the
   // xlsx (zip) loader. A CSV is one sheet named after the file.
   it('imports a .csv as one sheet, keeping quoted commas and line breaks, with `=` cells as formulas', async () => {

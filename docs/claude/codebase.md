@@ -30,6 +30,15 @@ Each top-level directory under `src/` is one program or one runtime, and the bou
 - Only an import may number its lines: it is one peer writing a document nobody else has yet. Anything added later takes a random id, or two peers adding "row 13" at once would mint the same key.
 - The number is the position at import. Rows are inserted, deleted and sorted afterwards, so never read a position out of an id: order is the `index` field.
 
+**DataGrid charts.** A sheet may hold `charts` (`DataGridChart` in `schemas/datagrid.ts`). The only type is `stackedBar`, drawn as horizontal bars by `StackedBarChart.tsx`.
+
+- A chart is never drawn over the grid. Its anchor cell shows an icon, and a plain click or tap on that cell opens `ChartPanel`. This was decided with Phil: do not add floating charts, or dragging to move or resize one.
+- A chart stores row and column ids, not A1 text. `series` is keyed by line id, and each entry's `index` gives the stacking order, so a custom order and skipped lines survive. `deleteLinesChange` and `deleteSheetChange` (`sheet-actions.ts`) repair the charts of *every* sheet that reads the changed one. A line inserted inside a chart's range does not join the chart.
+- The HyperFormula worker computes the values (`eval-charts` → `chart-data`), because a chart's cells are often on a sheet the grid has not loaded. The grid sends only the charts that were opened on the current sheet, so a sheet with charts costs nothing until one is opened. The worker loads dependency sheets in rounds and rebuilds after each one, and it posts a chart only after the last round (`depsAwaited`). Posted earlier, a chart of a large workbook showed one series of fourteen for a minute, as if that were the data.
+- ExcelJS drops charts, so the xlsx importer reads them itself (`import-charts.ts`, with `jszip` and `DOMParser`). That is why `jszip` is a direct dependency. It takes `barChart` and `bar3DChart` with `barDir=bar` and `grouping=stacked`, and skips the rest. Its log lines carry counts only, never cell contents.
+- Series without a stored colour take the `--chart-series-*` variables in `datagrid.css`. Each set was checked against its surface with the dataviz palette validator. `MATERIAL_CATEGORICAL` failed that check, so do not swap it in.
+- Chrome follows a touch tap with the mouse events a mouse would have sent, then a `mouseleave`. Two bugs came from that: the leave cleared the bar readout, and the click after a captured tap landed on the panel's backdrop and closed it. The fixes are the `held` flag in `StackedBarChart.tsx` and `swallowTapClickRef` in `DataGrid.tsx`. The touch tests in `datagrid-chart.spec.ts` cover both, and jsdom cannot.
+
 ### Two TypeScript Projects
 
 - **`tsconfig.json`** — Node side (`src/relay/`, `src/bitrot-caldav/`, `src/cli/`), CommonJS, compiles to `dist/`

@@ -4,6 +4,7 @@ import { subscribeQuery } from '../../worker-api';
 import { createHfBridge } from './hf-bridge';
 import type { HfBridge, MCResults, CondFormatResults, ValidationLists } from './hf-bridge';
 import { sortedEntries } from './helpers';
+import type { ChartDataMap } from './charts';
 
 // Lightweight metadata query — returns doc name and each sheet's name/index/hidden plus row/col ordering (no cell data)
 export const META_QUERY = '{ "@type": .["@type"], name: (.name // "Spreadsheet"), sheets: (.sheets | to_entries | map({ key: .key, value: { name: .value.name, index: .value.index, hidden: .value.hidden, rows: (.value.rows | to_entries | sort_by(.value.index) | map(.key)), cols: (.value.columns | to_entries | sort_by(.value.index) | map(.key)) } }) | from_entries) }';
@@ -27,6 +28,8 @@ export type DataGridDocRefs = {
   condFormatResultsRef: { current: CondFormatResults | null };
   /** ruleId → choices, from the worker (sheet.dataValidations). */
   validationListsRef: { current: ValidationLists };
+  /** chartId → values, from the worker (sheet.charts), for the charts being shown. */
+  chartDataRef: { current: ChartDataMap };
   activeSheetRef: { current: any };
   activeSheetUnsubRef: { current: (() => void) | null };
   docMetaRef: { current: DataGridDocMeta | null };
@@ -66,7 +69,7 @@ export function useDataGridDoc(opts: {
   const { setCurrentSheetId, setRawDoc, setGridName, setMcResults, setTick } = opts;
   const {
     hfBridgeRef, computedValuesRef, errorMessagesRef, spillTargetsRef,
-    condFormatResultsRef, validationListsRef, activeSheetRef, activeSheetUnsubRef, docMetaRef,
+    condFormatResultsRef, validationListsRef, chartDataRef, activeSheetRef, activeSheetUnsubRef, docMetaRef,
   } = opts.refs;
 
   const [error, setError] = useState<string | null>(null);
@@ -114,6 +117,10 @@ export function useDataGridDoc(opts: {
       validationListsRef.current = lists;
       if (mounted) setTick(t => t + 1);
     });
+    const unsubCharts = bridge.onChartData((charts) => {
+      chartDataRef.current = charts;
+      if (mounted) setTick(t => t + 1);
+    });
 
     // Subscription 1: lightweight metadata (doc name + sheet list)
     const unsubMeta = subscribeQuery(docId, META_QUERY, (result, heads) => {
@@ -152,6 +159,7 @@ export function useDataGridDoc(opts: {
       unsubMC();
       unsubCF();
       unsubDV();
+      unsubCharts();
       bridge.destroy();
       hfBridgeRef.current = null;
     };

@@ -17,6 +17,8 @@
  */
 
 import type { DistributionStats } from './distributions';
+import type { ChartData, ChartDataMap } from './charts';
+import type { DataGridChartSource } from '../../../../shared/schemas/datagrid';
 
 export interface MCResults {
   cells: Map<string, DistributionStats>;
@@ -38,10 +40,14 @@ export interface HfBridge {
   evalCondFormats(rules: { id: string; conditionType: string; conditionValue?: string; ranges: { rangeRowStart: string; rangeRowEnd: string; rangeColStart: string; rangeColEnd: string }[] }[]): void;
   /** The active sheet's dropdowns, whose choices the worker reads from their source ranges. */
   evalValidationLists(rules: { id: string; source: { sheetId: string; rangeRowStart: string; rangeRowEnd: string; rangeColStart: string; rangeColEnd: string } }[]): void;
+  /** The charts being shown, whose values the worker reads from their source cells
+   *  (`series`: the line ids in stacking order). An empty list stops the reads. */
+  evalCharts(charts: { id: string; source: DataGridChartSource; series: string[] }[]): void;
   onComputedValues(cb: (values: Map<string, string | number>, spillTargets: Set<string>, errors: Map<string, string>) => void): () => void;
   onMCResults(cb: (results: MCResults) => void): () => void;
   onCondFormatResults(cb: (results: CondFormatResults) => void): () => void;
   onValidationLists(cb: (lists: ValidationLists) => void): () => void;
+  onChartData(cb: (charts: ChartDataMap) => void): () => void;
   destroy(): void;
 }
 
@@ -99,6 +105,7 @@ export function createHfBridge(subscribeQuery: QuerySubscriber): HfBridge {
   const mcListeners = new Set<(results: MCResults) => void>();
   const cfListeners = new Set<(results: CondFormatResults) => void>();
   const dvListeners = new Set<(lists: ValidationLists) => void>();
+  const chartListeners = new Set<(charts: ChartDataMap) => void>();
 
   worker.onmessage = (e) => {
     const msg = e.data;
@@ -120,6 +127,9 @@ export function createHfBridge(subscribeQuery: QuerySubscriber): HfBridge {
     } else if (msg.type === 'validation-lists') {
       const lists: ValidationLists = new Map(Object.entries(msg.lists as Record<string, string[]>));
       for (const cb of dvListeners) cb(lists);
+    } else if (msg.type === 'chart-data') {
+      const charts: ChartDataMap = new Map(Object.entries(msg.charts as Record<string, ChartData>));
+      for (const cb of chartListeners) cb(charts);
     }
   };
 
@@ -139,6 +149,9 @@ export function createHfBridge(subscribeQuery: QuerySubscriber): HfBridge {
     evalValidationLists(rules) {
       worker.postMessage({ type: 'eval-validation-lists', rules });
     },
+    evalCharts(charts) {
+      worker.postMessage({ type: 'eval-charts', charts });
+    },
     onComputedValues(cb) {
       valueListeners.add(cb);
       return () => { valueListeners.delete(cb); };
@@ -155,6 +168,10 @@ export function createHfBridge(subscribeQuery: QuerySubscriber): HfBridge {
       dvListeners.add(cb);
       return () => { dvListeners.delete(cb); };
     },
+    onChartData(cb) {
+      chartListeners.add(cb);
+      return () => { chartListeners.delete(cb); };
+    },
     destroy() {
       worker.postMessage({ type: 'unwatch' });
       worker.terminate();
@@ -167,6 +184,7 @@ export function createHfBridge(subscribeQuery: QuerySubscriber): HfBridge {
       mcListeners.clear();
       cfListeners.clear();
       dvListeners.clear();
+      chartListeners.clear();
     },
   };
 }

@@ -30,7 +30,8 @@ test('a spreadsheet restored to version 1 says it has no sheets, and comes back 
   await expect(placeholder).toContainText('no sheets', { timeout: 60_000 });
 
   // Newest first: the row below the newest is the document before that restore.
-  await placeholder.getByRole('button', { name: 'View history' }).click();
+  await page.getByRole('button', { name: 'More actions' }).click();
+  await page.getByTitle('History', { exact: true }).click();
   await rows.nth(1).getByTitle('Preview this version').click();
   await expect(cell(0, 1)).toHaveText('Bread');
   await rows.nth(1).getByRole('button', { name: 'Restore' }).click();

@@ -10,6 +10,7 @@ jest.mock('./hf-bridge', () => ({
     watch: mockWatch,
     onComputedValues: () => () => {}, onMCResults: () => () => {},
     onCondFormatResults: () => () => {}, onValidationLists: () => () => {},
+    onChartData: () => () => {},
     destroy: () => {},
   }),
 }));
@@ -37,6 +38,7 @@ function Host({ initialSheetId }: { initialSheetId?: string }) {
   const refs = {
     hfBridgeRef: useRef<any>(null), computedValuesRef: useRef(new Map()), errorMessagesRef: useRef(new Map()),
     spillTargetsRef: useRef(new Set<string>()), condFormatResultsRef: useRef<any>(null), validationListsRef: useRef(new Map()),
+    chartDataRef: useRef(new Map()),
     activeSheetRef: useRef<any>(null), activeSheetUnsubRef: useRef<any>(null), docMetaRef: useRef<any>(null),
   };
   const { subscribeSheet, state } = useDataGridDoc({

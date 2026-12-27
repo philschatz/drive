@@ -75,10 +75,13 @@ export interface GridCommandState {
   currentCellFormat?: DataGridCellFormat;
   /** The selected cell is under a dropdown (`sheet.dataValidations`). */
   selectedHasDropdown?: boolean;
+  /** The selected cell shows a chart (`sheet.charts`). */
+  selectedHasChart?: boolean;
 }
 
-/** Commands that stay enabled on a read-only grid. */
-const READ_ONLY_COMMANDS = new Set(['copy']);
+/** Commands that stay enabled on a read-only grid. (`chart` only shows a chart
+ *  there: its own `isEnabled` refuses to start a new one.) */
+const READ_ONLY_COMMANDS = new Set(['copy', 'chart']);
 
 // ============================================================
 // GridCommandContext — raw materials for command execute bodies
@@ -129,6 +132,8 @@ export interface GridCommandContext {
   openDropdownEditor?: () => void;
   /** Open the selected cell's choices. */
   openChoicePicker?: () => void;
+  /** Show the selected cell's chart, or start a new one from the selection. */
+  openChart?: () => void;
   formatCache?: Map<string, DataGridCellFormat>;
 }
 
@@ -1233,12 +1238,36 @@ const dropdownPlugin: GridPlugin = {
   },
 };
 
+// ============================================================
+// Charts
+// ============================================================
+
+const chartPlugin: GridPlugin = {
+  id: 'chart',
+  commands: [
+    {
+      id: 'chart',
+      // On a chart's cell it shows the chart, which a viewer may do too;
+      // anywhere else it starts a new one, which only an editor may.
+      defaultLabel: s => (s.selectedHasChart ? 'Show chart' : 'Chart…'),
+      icon: 'bar_chart',
+      isEnabled: s => s.hasSelection && (s.canEdit || !!s.selectedHasChart),
+      execute: (_, ctx) => ctx.openChart?.(),
+    },
+  ],
+  slots: {
+    'cell-ctx': [
+      { kind: 'command', id: 'chart' },
+    ],
+  },
+};
+
 
 // ============================================================
 // Registry (built once at module load — plugins are static)
 // ============================================================
 
-const ALL_PLUGINS: GridPlugin[] = [historyPlugin, clipboardPlugin, rowPlugin, columnPlugin, formattingPlugin, dropdownPlugin];
+const ALL_PLUGINS: GridPlugin[] = [historyPlugin, clipboardPlugin, rowPlugin, columnPlugin, formattingPlugin, dropdownPlugin, chartPlugin];
 
 const COMMAND_REGISTRY = new Map<string, GridCommand>();
 for (const plugin of ALL_PLUGINS) {

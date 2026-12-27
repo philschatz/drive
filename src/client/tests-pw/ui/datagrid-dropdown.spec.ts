@@ -108,7 +108,8 @@ test.describe('DataGrid dropdowns', () => {
     await editor().press('ControlOrMeta+a');
     await editor().pressSequentially('Pizza', { delay: 10 });
     await editor().press('Enter');
-    await expect(app.page.getByText(`"Pizza" isn't one of this cell's choices`)).toBeVisible();
+    // Exact: the toast also announces itself to screen readers as "Notification …".
+    await expect(app.page.getByText(`"Pizza" isn't one of this cell's choices`, { exact: true })).toBeVisible();
     await expect(cell(1, 2)).toHaveClass(/editing/);
     await editor().press('Escape');
     await expect(cell(1, 2)).toHaveText('Rent');

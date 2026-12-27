@@ -8,6 +8,11 @@ import { createDoc, updateDoc } from '../../worker-api';
 import { a1ToInternal } from './helpers';
 import { parseA1Range, splitSheetRef, type A1Bounds } from './data-validation';
 import type { ImportProgress } from '../types';
+import type { DataGridChart } from '../../../../shared/schemas/datagrid';
+import type { XlsxChart } from './import-charts';
+import { createLogger } from '../../../../shared/logger';
+
+const log = createLogger('datagrid');
 
 /** A dropdown's source may name rows past the end of its sheet (Google writes
  *  `$A$2:$A$1000` for a 377-row sheet: its grid had 1,000 rows). Those rows are
@@ -164,6 +169,8 @@ export async function importXlsxFile(
   // characters, never "History"); a file name needn't follow them, and the
   // grid's sheet names don't have to. So the CSV sheet is renamed below.
   let csvSheetName: string | null = null;
+  /** The file's charts, by position; ExcelJS reads none (see import-charts.ts). */
+  let xlsxCharts: XlsxChart[] = [];
   if (isCsv(file)) {
     const { parseCsv } = await import('./csv');
     const ws = wb.addWorksheet('Sheet1');
@@ -173,7 +180,14 @@ export async function importXlsxFile(
         f === '' ? null : f.length > 1 && f[0] === '=' ? { formula: f.slice(1), result: f } : f));
     }
   } else {
-    await wb.xlsx.load(await file.arrayBuffer());
+    const data = await file.arrayBuffer();
+    await wb.xlsx.load(data);
+    // A chart that cannot be read costs the chart, never the import.
+    try {
+      xlsxCharts = await (await import('./import-charts')).readXlsxCharts(data);
+    } catch (e) {
+      log.warn('Charts: not imported', e instanceof Error ? e.name : typeof e);
+    }
   }
 
   onProgress({ label: 'Creating document...', progress: 2 });
@@ -534,11 +548,24 @@ export async function importXlsxFile(
           };
         }
       }
-      await updateDoc(
-        docId,
-        (d, sid, fmts) => { (d as any).sheets[sid].formats = fmts; },
-        sheetId, formats,
-      );
+      // In batches, as the cells are. One sheet of a real export came to 39,000
+      // ranges: a 6 MB change, which the engine took the whole 30 s it has to
+      // answer one, so the import failed or not by a second.
+      const formatIds = Object.keys(formats);
+      for (let i = 0; i < formatIds.length; i += BATCH_SIZE) {
+        const batch: Record<string, any> = {};
+        for (const id of formatIds.slice(i, i + BATCH_SIZE)) batch[id] = formats[id];
+        await updateDoc(
+          docId,
+          (d, sid, fmts) => {
+            const sheet = (d as any).sheets[sid];
+            if (!sheet.formats) sheet.formats = {};
+            for (const [k, v] of Object.entries(fmts)) sheet.formats[k] = v;
+          },
+          sheetId, batch,
+        );
+        await new Promise(r => setTimeout(r, 0));
+      }
     }
 
     // Import conditional formatting rules
@@ -644,6 +671,47 @@ export async function importXlsxFile(
     }
   }
 
+  // Charts: positions → ids. Before the final pass, which sends the lines this
+  // creates (a chart anchored past its sheet's last cell, as most are).
+  const chartsBySheet = new Map<string, Record<string, DataGridChart>>();
+  for (const c of xlsxCharts) {
+    const ownId = sheetIdByName(c.sheetName);
+    const srcId = c.sourceSheet === null ? ownId : sheetIdByName(c.sourceSheet);
+    const own = ownId ? sheetIdToRowColIds.get(ownId) : undefined;
+    const src = srcId ? sheetIdToRowColIds.get(srcId) : undefined;
+    if (!ownId || !srcId || !own || !src) continue;
+    const byRows = c.seriesIn === 'rows';
+    // As for a dropdown's source, lines past the end of a sheet are created —
+    // but a reference thousands of lines past it is not one to honour.
+    const seriesMax = Math.max(c.labelLine ?? 0, ...c.series.map(s => s.line));
+    const valueMax = Math.max(c.nameLine ?? 0, c.valueEnd);
+    const fits = (lines: { rowIds: string[]; colIds: string[] }, row: number, col: number) =>
+      row < lines.rowIds.length + MAX_SOURCE_LINES_ADDED && col < lines.colIds.length + MAX_SOURCE_LINES_ADDED;
+    if (!fits(own, c.anchorRow, c.anchorCol)
+      || !fits(src, byRows ? seriesMax : valueMax, byRows ? valueMax : seriesMax)) continue;
+    const seriesId = byRows ? src.onMissingRow : src.onMissingCol;
+    const valueId = byRows ? src.onMissingCol : src.onMissingRow;
+    const chart: DataGridChart = {
+      type: 'stackedBar',
+      ...(c.title ? { title: c.title } : {}),
+      anchorRow: own.onMissingRow(c.anchorRow),
+      anchorCol: own.onMissingCol(c.anchorCol),
+      source: {
+        sheetId: srcId,
+        seriesIn: c.seriesIn,
+        ...(c.labelLine !== undefined ? { labelLine: seriesId(c.labelLine) } : {}),
+        ...(c.nameLine !== undefined ? { nameLine: valueId(c.nameLine) } : {}),
+        valueStart: valueId(c.valueStart),
+        valueEnd: valueId(c.valueEnd),
+      },
+      series: Object.fromEntries(c.series.map((s, i) =>
+        [seriesId(s.line), s.color ? { index: i + 1, color: s.color } : { index: i + 1 }])),
+    };
+    let charts = chartsBySheet.get(ownId);
+    if (!charts) { charts = {}; chartsBySheet.set(ownId, charts); }
+    charts[sid()] = chart;
+  }
+
   // Final pass: sync rows/columns auto-created by cross-sheet formula refs
   for (const sd of sheetDefs) {
     const sentRows = sentRowCounts.get(sd.sheetId) ?? 0;
@@ -662,6 +730,14 @@ export async function importXlsxFile(
         sd.sheetId, newRows, newCols,
       );
     }
+  }
+
+  for (const [sheetId, charts] of chartsBySheet) {
+    await updateDoc(
+      docId,
+      (d, sid, charts) => { (d as any).sheets[sid].charts = charts; },
+      sheetId, charts,
+    );
   }
 
   return docId;

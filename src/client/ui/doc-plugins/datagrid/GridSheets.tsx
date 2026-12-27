@@ -13,7 +13,7 @@ import { applyFreezeCount, applyItemSize } from './sheet-actions';
 import { applyFormatToSelection } from './commands';
 import type { GridCommandContext, GridCommandsApi } from './commands';
 import type { DataGridDocMeta } from './useDataGridDoc';
-import type { DataGridCellFormat } from '../../../../shared/schemas/datagrid';
+import type { DataGridCellFormat, DataGridChart } from '../../../../shared/schemas/datagrid';
 import type { ValidationLists } from './hf-bridge';
 import { ChoicePickerSheet } from './ChoicePickerSheet';
 import { DataValidationSheet } from './DataValidationSheet';
@@ -22,6 +22,10 @@ import {
   formatA1Ranges, formatSourceRef,
   type CellRange, type SheetIdLookup, type SheetLinesLookup,
 } from './data-validation';
+import { ChartPanel } from './ChartPanel';
+import { ChartListSheet } from './ChartListSheet';
+import { ChartEditor, type ChartDraft } from './ChartEditor';
+import { formatAnchor, formatChartRange, seriesOrder, type ChartDataMap } from './charts';
 
 export type GridSelectionRange = { minCol: number; maxCol: number; minRow: number; maxRow: number } | null;
 export type GridSheetOrder = { id: string; name: string; hidden?: boolean }[];
@@ -52,6 +56,27 @@ export interface GridDropdown {
   sheetLines: SheetLinesLookup;
 }
 
+/** Which chart surface is open: some charts (a cell's, or one picked from the
+ *  list), the sheet's list of charts, or one chart's editor (a freshly minted
+ *  id and a draft for a new one). */
+export type ChartUi =
+  /** `fresh`: just created here, so the document as this tab sees it may not
+   *  hold it yet — not to be taken for a chart someone deleted. */
+  | { kind: 'view'; chartIds: string[]; fresh?: boolean }
+  | { kind: 'list' }
+  | { kind: 'edit'; chartId: string; draft: ChartDraft | null }
+  | null;
+
+/** Everything the chart sheets need, as one prop. */
+export interface GridChart {
+  ui: ChartUi;
+  setUi: (ui: ChartUi) => void;
+  /** Values per chart id, as the HyperFormula worker last read them. */
+  data: ChartDataMap;
+  /** Start a new chart from the selection. */
+  onAdd: () => void;
+}
+
 /**
  * The stacked bottom sheets the datagrid can open (formatting, sheets, resize,
  * header menu, …). Pure pass-through — all open-state lives in DataGrid.
@@ -59,6 +84,7 @@ export interface GridDropdown {
 export function GridSheets(props: {
   docId: string | undefined;
   dropdown: GridDropdown;
+  chart: GridChart;
   mutate: GridCommandContext['mutate'];
   commands: GridCommandsApi;
   commandCtxRef: { current: GridCommandContext | null };
@@ -112,7 +138,7 @@ export function GridSheets(props: {
   onInsertFunction: (name: string) => void;
 }) {
   const {
-    docId, dropdown, mutate, commands, commandCtxRef, canEdit, canEditRef,
+    docId, dropdown, chart, mutate, commands, commandCtxRef, canEdit, canEditRef,
     currentSheet, currentSheetId, effectiveSheetId, meta,
     sheetOrder, visibleSheetIds, sortedRowIds, sortedColIds,
     visibleRowIds, visibleColIds, selectedCell, selectionRange, currentCellFormat,
@@ -149,6 +175,18 @@ export function GridSheets(props: {
         canEdit={canEdit}
         mutate={mutate}
         rules={currentSheet?.dataValidations}
+        sheetId={effectiveSheetId}
+        sortedRowIds={sortedRowIds}
+        sortedColIds={sortedColIds}
+        hasSelection={selectedCell !== null}
+      />
+      <ChartSheets
+        chart={chart}
+        lookups={dropdown}
+        docId={docId}
+        canEdit={canEdit}
+        mutate={mutate}
+        charts={currentSheet?.charts}
         sheetId={effectiveSheetId}
         sortedRowIds={sortedRowIds}
         sortedColIds={sortedColIds}
@@ -192,6 +230,7 @@ export function GridSheets(props: {
         onClear={() => commands.resolveById('clear-formatting').execute()}
         onOpenConditional={() => onOpenChangeCondFormat(true)}
         onOpenDropdowns={() => dropdown.setUi({ kind: 'list' })}
+        onOpenCharts={() => chart.setUi({ kind: 'list' })}
         onOpenColor={onOpenChangeColor}
         onOpenNumberFormat={() => onOpenChangeNumFmt(true)}
         onOpenFontFamily={() => onOpenChangeFontFamily(true)}
@@ -335,6 +374,84 @@ function DropdownSheets({
           canEdit={canEdit}
           mutate={mutate}
           onClose={() => setUi(null)}
+        />
+      )}
+    </>
+  );
+}
+
+/** A cell's charts, the list of the sheet's charts, and a chart's editor. */
+function ChartSheets({
+  chart, lookups, docId, canEdit, mutate, charts, sheetId, sortedRowIds, sortedColIds, hasSelection,
+}: {
+  chart: GridChart;
+  lookups: Pick<GridDropdown, 'sheetName' | 'sheetIdLookup' | 'sheetLines'>;
+  docId: string | undefined;
+  canEdit: boolean;
+  mutate: GridCommandContext['mutate'];
+  charts: Record<string, DataGridChart> | undefined;
+  sheetId: string | null;
+  sortedRowIds: string[];
+  sortedColIds: string[];
+  hasSelection: boolean;
+}) {
+  const { ui, setUi, data } = chart;
+  const { sheetName, sheetIdLookup, sheetLines } = lookups;
+  const close = (open: boolean) => { if (!open) setUi(null); };
+  const view = ui?.kind === 'view' ? ui : null;
+  const edit = ui?.kind === 'edit' ? ui : null;
+  const shown = (view?.chartIds ?? []).flatMap(
+    (id): [string, DataGridChart][] => (charts?.[id] ? [[id, charts[id]]] : []),
+  );
+  return (
+    <>
+      <ChartPanel
+        open={view !== null}
+        onOpenChange={close}
+        charts={shown}
+        pending={!!view?.fresh}
+        data={data}
+        sheetLines={sheetLines}
+        canEdit={canEdit}
+        onEdit={(chartId) => setUi({ kind: 'edit', chartId, draft: null })}
+      />
+      <ChartListSheet
+        open={ui?.kind === 'list'}
+        onOpenChange={close}
+        charts={charts}
+        describe={(c) => ({
+          cell: formatAnchor(c, sortedRowIds, sortedColIds),
+          range: formatChartRange(c.source, seriesOrder(c.series), sheetName, sheetLines),
+        })}
+        canEdit={canEdit}
+        canAdd={hasSelection}
+        onOpenChart={(chartId) => setUi({ kind: 'view', chartIds: [chartId] })}
+        onAdd={chart.onAdd}
+      />
+      {/* Not an existing chart (deleted meanwhile, perhaps by a peer) and not a
+          new one: there is nothing left to edit. */}
+      {edit && sheetId && (edit.draft || charts?.[edit.chartId]) && (
+        <ChartEditor
+          // A different chart is a different item: fresh panes and drafts.
+          key={edit.chartId}
+          open
+          docId={docId}
+          sheetId={sheetId}
+          chartId={edit.chartId}
+          chart={charts?.[edit.chartId]}
+          draft={edit.draft}
+          sortedRowIds={sortedRowIds}
+          sortedColIds={sortedColIds}
+          sheetName={sheetName}
+          sheetIdLookup={sheetIdLookup}
+          sheetLines={sheetLines}
+          canEdit={canEdit}
+          mutate={mutate}
+          // Closing the editor of a chart goes back to the chart, to see what
+          // the edit did; a new one never created has nothing to go back to.
+          onClose={() => setUi(charts?.[edit.chartId] ? { kind: 'view', chartIds: [edit.chartId] } : null)}
+          onCreated={() => setUi({ kind: 'view', chartIds: [edit.chartId], fresh: true })}
+          onDeleted={() => setUi(null)}
         />
       )}
     </>

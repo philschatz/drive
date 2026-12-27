@@ -2,6 +2,7 @@ import { useCallback } from 'preact/hooks';
 import type { Dispatch, StateUpdater } from 'preact/hooks';
 import { updateDoc } from '../../worker-api';
 import { sortedEntries, shortId } from './helpers';
+import { deleteSheetChange } from './sheet-actions';
 import { pushDocHash } from '../../common/doc-urls';
 import type { DataGridDocMeta } from './useDataGridDoc';
 import type { GridCommandContext } from './commands';
@@ -95,18 +96,7 @@ export function useSheetActions(opts: {
     if (Object.keys(m.sheets).length <= 1) return;
     const remaining = sortedEntries(m.sheets).filter(([sid]: [string, any]) => sid !== id);
     // Rewrite cross-sheet formula refs + delete runs in the worker where full doc is available
-    updateDoc(docId, (d, deletedId) => {
-      const pattern = new RegExp(`S\\{${deletedId}\\}`, 'g');
-      for (const [sheetId, sheet] of Object.entries(d.sheets)) {
-        if (sheetId === deletedId) continue;
-        for (const [, cell] of Object.entries((sheet as any).cells || {})) {
-          if ((cell as any).value?.includes(`S{${deletedId}}`)) {
-            (cell as any).value = (cell as any).value.replace(pattern, 'S{#REF!}');
-          }
-        }
-      }
-      delete d.sheets[deletedId];
-    }, id);
+    updateDoc(docId, deleteSheetChange, id);
     if (id === currentSheetId) {
       const nextId = remaining.length > 0 ? remaining[0][0] : null;
       if (nextId) subscribeSheet(nextId);

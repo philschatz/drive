@@ -11,9 +11,10 @@ import { ContextMenu, ContextMenuTrigger } from '@/components/ui/context-menu';
 import {
   sortedEntries, shortId,
   a1ToInternal, internalToA1,
-  getDisplayValue,
+  getDisplayValue, colIndexToLetter,
 } from './helpers';
-import { ruleForCell, matchChoice } from './data-validation';
+import { ruleForCell, matchChoice, quoteSheetName } from './data-validation';
+import { seriesOrder, type ChartDataMap } from './charts';
 import { showToast } from '@/components/ui/toast';
 import { type FormulaEditorApi, type FormulaHighlight, isRange } from './FormulaEditor';
 import { BottomEditorBar, type AggregateChip } from './BottomEditorBar';
@@ -22,7 +23,7 @@ import { pointToCell, buildRowOffsets, rowAtOffset } from './grid-geometry';
 import { useHideOnScroll } from '../../common/useHideOnScroll';
 import { buildFormatCache, buildIndexMaps, formatDisplayValue, isAccountingFormat, buildCellStyle } from './formatting';
 import type { CellRefInfo } from './formatting';
-import type { DataGridCellFormat } from '../../../../shared/schemas/datagrid';
+import type { DataGridCellFormat, DataGridChart } from '../../../../shared/schemas/datagrid';
 import { SheetTabsBar } from './SheetTabsBar';
 import { effectiveFrozenCount } from './sheet-actions';
 import type { HeaderMenuPage } from './HeaderContextMenu';
@@ -42,7 +43,7 @@ import { GridHeaderRow } from './GridHeaderRow';
 import { GridPlaceholder } from './GridPlaceholder';
 import { sheetDiff, sheetKinds, sheetToShow, firstDiffCell, type SheetDiff } from './diff-cells';
 import type { ChangeKind } from '../../../../shared/version-changes';
-import { GridSheets, type DropdownUi } from './GridSheets';
+import { GridSheets, type DropdownUi, type ChartUi } from './GridSheets';
 import './datagrid.css';
 
 // Custom function names from hf-functions.ts (for autocomplete).
@@ -122,6 +123,8 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
   /** Touch drag that started inside the selection — resizes it (see the
    * touch-action CSS on .selected/.in-range cells). */
   const touchSelRef = useRef<{ pointerId: number; startX: number; startY: number; startCell: [number, number]; active: boolean } | null>(null);
+  /** Set when a captured tap has just opened a chart: its click must not follow (see the effect below). */
+  const swallowTapClickRef = useRef(false);
   const autofillDragRef = useRef<{ sourceRange: { minCol: number; maxCol: number; minRow: number; maxRow: number } } | null>(null);
   const dispatchKeyRef = useRef<((e: KeyboardEvent, isMod: boolean) => boolean) | null>(null);
   /** Pending Ctrl+V fallback, cancelled by a real paste event (see below). */
@@ -168,6 +171,14 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
   /** Each dropdown's choices (by rule id), as the HyperFormula worker read them. */
   const validationListsRef = useRef<ValidationLists>(new Map());
   const [dropdownUi, setDropdownUi] = useState<DropdownUi>(null);
+  /** Each shown chart's values (by chart id), as the HyperFormula worker read them. */
+  const chartDataRef = useRef<ChartDataMap>(new Map());
+  const [chartUi, setChartUi] = useState<ChartUi>(null);
+  /** The charts the worker is asked to compute: those opened on this sheet so
+   *  far. A chart costs nothing until it is first shown; it then stays
+   *  computed, so opening it again is instant and closing it does not make the
+   *  worker drop (and later reload) the sheets it reads. */
+  const wantedChartsRef = useRef<{ sheetId: string | null; ids: Set<string> }>({ sheetId: null, ids: new Set() });
 
   const [currentSheetId, setCurrentSheetId] = useState<string | null>(null);
 
@@ -277,6 +288,18 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
     const hit = ruleForCell(rules, rowIdx, colIdx, cfRowIdxMap, cfColIdxMap);
     return hit ? { ruleId: hit[0], choices: validationListsRef.current.get(hit[0]) ?? null } : null;
   }, [visibleRowOriginalIndices, visibleColOriginalIndices, cfRowIdxMap, cfColIdxMap]);
+
+  /** The charts shown on each cell of the active sheet, by `rowId:colId`. */
+  const chartsByCell = useMemo(() => {
+    const byCell = new Map<string, string[]>();
+    for (const [id, chart] of Object.entries((currentSheet?.charts ?? {}) as Record<string, DataGridChart>)) {
+      const key = `${chart.anchorRow}:${chart.anchorCol}`;
+      const there = byCell.get(key);
+      if (there) there.push(id); else byCell.set(key, [id]);
+    }
+    for (const ids of byCell.values()) ids.sort();
+    return byCell;
+  }, [currentSheet?.charts]);
 
   const columnDefs = useMemo(() => {
     if (!currentSheet?.columns) return [];
@@ -696,7 +719,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
     setTick,
     refs: {
       hfBridgeRef, computedValuesRef, errorMessagesRef, spillTargetsRef,
-      condFormatResultsRef, validationListsRef, activeSheetRef, activeSheetUnsubRef, docMetaRef,
+      condFormatResultsRef, validationListsRef, chartDataRef, activeSheetRef, activeSheetUnsubRef, docMetaRef,
     },
   });
 
@@ -1049,6 +1072,32 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
     hfBridgeRef.current?.evalValidationLists(JSON.parse(dropdownSourcesKey));
   }, [dropdownSourcesKey]);
 
+  // Likewise the charts opened on this sheet, whose values the worker reads
+  // (a chart's cells are often on another, hidden sheet). Another sheet starts
+  // over: its charts are other charts.
+  if (wantedChartsRef.current.sheetId !== effectiveSheetId) {
+    wantedChartsRef.current = { sheetId: effectiveSheetId, ids: new Set() };
+  }
+  if (chartUi?.kind === 'view') {
+    for (const id of chartUi.chartIds) wantedChartsRef.current.ids.add(id);
+  }
+  const chartSourcesKey = JSON.stringify(
+    [...wantedChartsRef.current.ids].sort().flatMap((id) => {
+      const chart: DataGridChart | undefined = currentSheet?.charts?.[id];
+      if (!chart) return [];
+      const { sheetId, seriesIn, labelLine, nameLine, valueStart, valueEnd } = chart.source;
+      return [{ id, source: { sheetId, seriesIn, labelLine, nameLine, valueStart, valueEnd }, series: seriesOrder(chart.series) }];
+    }),
+  );
+  useEffect(() => {
+    hfBridgeRef.current?.evalCharts(JSON.parse(chartSourcesKey));
+  }, [chartSourcesKey]);
+  // A chart panel left open does not follow to another sheet.
+  useEffect(() => {
+    chartDataRef.current = new Map();
+    setChartUi(null);
+  }, [effectiveSheetId]);
+
   // Formula bar value
   const formulaBarValue = useMemo(() => {
     if (!selectedCell || !currentSheet) return '';
@@ -1199,6 +1248,35 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
     setDropdownUi({ kind: 'edit', ruleId: shortId(), newRanges: { [shortId()]: range } });
   };
 
+  // The selected cell's charts, if it shows any.
+  const selectedCharts = selectedCell && !isMultiSelect
+    ? chartsByCell.get(`${visibleRowIds[selectedCell[1]]}:${visibleColIds[selectedCell[0]]}`)
+    : undefined;
+
+  /**
+   * A new chart from the selection, opened on its "Data range" field. Its icon
+   * goes beside what it charts — on the cell just right of the selection's top
+   * row — or, with a single cell selected or nothing to the right, on the
+   * selection's first cell.
+   */
+  const openNewChart = () => {
+    if (!selectedCell || !effectiveSheetId) return;
+    const r = selectionRange ?? { minCol: selectedCell[0], maxCol: selectedCell[0], minRow: selectedCell[1], maxRow: selectedCell[1] };
+    const many = r.maxCol > r.minCol || r.maxRow > r.minRow;
+    const r0 = visibleRowOriginalIndices[r.minRow];
+    const r1 = visibleRowOriginalIndices[r.maxRow];
+    const c0 = visibleColOriginalIndices[r.minCol];
+    const c1 = visibleColOriginalIndices[r.maxCol];
+    const anchorRow = visibleRowIds[r.minRow];
+    const anchorCol = (many ? visibleColIds[r.maxCol + 1] : undefined) ?? visibleColIds[r.minCol];
+    if (r0 === undefined || r1 === undefined || c0 === undefined || c1 === undefined || !anchorRow || !anchorCol) return;
+    const name = sheetNameLookup(effectiveSheetId);
+    const rangeText = many && name
+      ? `${quoteSheetName(name)}!${colIndexToLetter(c0)}${r0 + 1}:${colIndexToLetter(c1)}${r1 + 1}`
+      : '';
+    setChartUi({ kind: 'edit', chartId: shortId(), draft: { rangeText, anchorRow, anchorCol } });
+  };
+
   const commandState: GridCommandState = {
     canEdit,
     canUndo,
@@ -1213,6 +1291,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
       : null,
     currentCellFormat,
     selectedHasDropdown: selectedDropdown !== null,
+    selectedHasChart: !!selectedCharts,
   };
   const commandCtx: GridCommandContext = {
     sheet: doc2 ?? null,
@@ -1251,6 +1330,11 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
     openChoicePicker: () => {
       if (selectedCell && selectedDropdown) openChoicePicker(selectedCell[0], selectedCell[1], selectedDropdown.ruleId);
     },
+    openChart: () => {
+      setContextMenu(null);
+      if (selectedCharts) setChartUi({ kind: 'view', chartIds: selectedCharts });
+      else if (canEditRef.current) openNewChart();
+    },
   };
   commandCtxRef.current = commandCtx;
   const commands = useGridCommands(commandState, commandCtx);
@@ -1288,6 +1372,23 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
     };
     document.addEventListener('paste', handlePaste);
     return () => document.removeEventListener('paste', handlePaste);
+  }, []);
+
+  // A tap on a selected chart cell opens the chart from `pointerup` (the cell
+  // captured the touch). Chrome follows the tap with its mouse events and a
+  // click all the same, and by then the panel's backdrop is under the finger:
+  // the click landed there and closed the panel 10 ms after it opened.
+  // Cancelling the tap's `touchend` is what stops those events. A document
+  // listener, because Preact binds `onTouchEnd` by a name that only exists
+  // where the browser has touch events turned on.
+  useEffect(() => {
+    const onTouchEnd = (e: TouchEvent) => {
+      if (!swallowTapClickRef.current) return;
+      swallowTapClickRef.current = false;
+      if (e.cancelable) e.preventDefault();
+    };
+    document.addEventListener('touchend', onTouchEnd, { passive: false });
+    return () => document.removeEventListener('touchend', onTouchEnd);
   }, []);
 
   useEffect(() => () => {
@@ -1550,6 +1651,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
                                             const rawValue = currentSheet?.cells[`${rowId}:${colId}`]?.value || '';
                                             let display = getDisplayValue(computedValues, rawValue, effectiveSheetId ?? '', rowId, colId);
                                             const dropdown = hasDropdowns ? dropdownAt(ci, ri) : null;
+                                            const cellCharts = chartsByCell.size > 0 ? chartsByCell.get(`${rowId}:${colId}`) : undefined;
                                             // A value that got in without being typed (paste, autofill, a
                                             // formula, a peer) and isn't a choice. Errors show as errors.
                                             const offChoice = !!dropdown?.choices && !isEditing && display.trim() !== ''
@@ -1595,9 +1697,9 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
                                             return (
                                               <td
                                                 key={colId}
-                                                className={'datagrid-cell' + (dropdown ? ' has-dropdown' : '') + (isSelected && !refInfo && !isEditing ? ' selected' : '') + (isEditing ? ' editing' : '') + (inRange && isMultiSelect ? ' in-range' : '') + (inAutofillTarget ? ' autofill-target' : '') + (isRowSelected || selectedCols.has(ci) ? ' header-selected' : '') + (peers ? ' peer-focused' : '') + (refInfo ? ' formula-ref-highlight' : '') + (isMcSource ? ' dist-source' : mcStats ? ' dist-dependent' : '') + (spillTargetsRef.current.has(`${effectiveSheetId}:${rowId}:${colId}`) ? ' spill-target' : '') + (isEvaluating ? ' evaluating' : '') + frozenClass}
+                                                className={'datagrid-cell' + (dropdown ? ' has-dropdown' : '') + (cellCharts ? ' has-chart' : '') + (isSelected && !refInfo && !isEditing ? ' selected' : '') + (isEditing ? ' editing' : '') + (inRange && isMultiSelect ? ' in-range' : '') + (inAutofillTarget ? ' autofill-target' : '') + (isRowSelected || selectedCols.has(ci) ? ' header-selected' : '') + (peers ? ' peer-focused' : '') + (refInfo ? ' formula-ref-highlight' : '') + (isMcSource ? ' dist-source' : mcStats ? ' dist-dependent' : '') + (spillTargetsRef.current.has(`${effectiveSheetId}:${rowId}:${colId}`) ? ' spill-target' : '') + (isEvaluating ? ' evaluating' : '') + frozenClass}
                                                 style={Object.keys(cellStyle).length > 0 ? cellStyle : undefined}
-                                                title={mcStats ? `μ=${mcStats.mean.toFixed(2)} σ=${mcStats.stdev.toFixed(2)} [P5=${mcStats.p5.toFixed(2)}, P95=${mcStats.p95.toFixed(2)}]` : peers ? `${peerDisplayName(peers.peerId, peers.userGroupId)} is editing` : undefined}
+                                                title={mcStats ? `μ=${mcStats.mean.toFixed(2)} σ=${mcStats.stdev.toFixed(2)} [P5=${mcStats.p5.toFixed(2)}, P95=${mcStats.p95.toFixed(2)}]` : peers ? `${peerDisplayName(peers.peerId, peers.userGroupId)} is editing` : cellCharts ? 'Shows a chart' : undefined}
                                                 data-cell-col={ci}
                                                 data-cell-row={ri}
                                                 data-diff={diffInfo?.kind}
@@ -1620,6 +1722,15 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
                                                     cellDragRef.current = { anchor: [ci, ri] };
                                                   }
                                                 }}
+                                                // A plain click on a chart's cell shows the chart (the
+                                                // mousedown before it selected the cell). Extending a
+                                                // selection does not, nor does a click into the cell
+                                                // while it is being edited, or on its fill handle.
+                                                onClick={cellCharts ? (e: any) => {
+                                                  if (e.button !== 0 || e.shiftKey || e.ctrlKey || e.metaKey) return;
+                                                  if (isEditing || isMultiSelect || e.target?.closest?.('.autofill-handle')) return;
+                                                  setChartUi({ kind: 'view', chartIds: cellCharts });
+                                                } : undefined}
                                                 onDblClick={() => {
                                                   startEditing(ci, ri);
                                                   pendingEditorFocusRef.current = true;
@@ -1630,6 +1741,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
                                                 // existing mousedown drag-select path.
                                                 onPointerDown={(e: any) => {
                                                   if (e.pointerType === 'mouse') return;
+                                                  swallowTapClickRef.current = false;
                                                   if (editingCell) return;
                                                   const inSel = selRect && ci >= selRect.minCol && ci <= selRect.maxCol && ri >= selRect.minRow && ri <= selRect.maxRow;
                                                   if (!inSel) return;
@@ -1668,7 +1780,16 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
                                                   // A captured tap without movement doesn't produce compat
                                                   // mouse events (touch-action: none) — collapse the
                                                   // selection to the tapped cell ourselves.
-                                                  if (!ts.active) selectCell(ts.startCell[0], ts.startCell[1]);
+                                                  if (!ts.active) {
+                                                    selectCell(ts.startCell[0], ts.startCell[1]);
+                                                    // …and show its chart, here and not from the click:
+                                                    // where a click does follow, it is swallowed.
+                                                    const tapped = chartsByCell.get(`${visibleRowIds[ts.startCell[1]]}:${visibleColIds[ts.startCell[0]]}`);
+                                                    if (tapped) {
+                                                      swallowTapClickRef.current = true;
+                                                      setChartUi({ kind: 'view', chartIds: tapped });
+                                                    }
+                                                  }
                                                 }}
                                                 onPointerCancel={(e: any) => {
                                                   if (touchSelRef.current?.pointerId === e.pointerId) touchSelRef.current = null;
@@ -1709,6 +1830,9 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
                                                 ) : (
                                                   <div className="datagrid-dropdown-hint material-symbols-outlined datagrid-dropdown-glyph" aria-hidden="true" />
                                                 ))}
+                                                {cellCharts && !isEditing && (
+                                                  <div className="datagrid-chart-icon material-symbols-outlined" data-testid="chart-icon" aria-hidden="true" />
+                                                )}
                                                 {offChoice && <div className="datagrid-off-choice" title="Not one of the choices" />}
                                                 {showAutofillHandle && (
                                                   <div
@@ -1885,6 +2009,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
             sheetIdLookup,
             sheetLines: sheetRowColLookup,
           }}
+          chart={{ ui: chartUi, setUi: setChartUi, data: chartDataRef.current, onAdd: openNewChart }}
           mutate={mutate}
           commands={commands}
           commandCtxRef={commandCtxRef}

@@ -100,6 +100,12 @@ export function applyFreezeCount(
  * choices are on this sheet. A conditional format or dropdown left with no
  * range, or a dropdown whose choices are gone, is dropped.
  *
+ * So are charts, on any sheet, that read this one: a chart loses the series
+ * on deleted lines, its value span is pulled off them, and a deleted label or
+ * name line is forgotten; left with no series or no values, it is removed. A
+ * chart shown on a deleted line of this sheet moves to the nearest line that
+ * stays.
+ *
  * `rewrites` are the formula cells already rewritten for the deletion
  * (`updateFormulasForDeletion`); `sortedIds` is the sheet's full ordering of
  * the deleted axis.
@@ -163,4 +169,71 @@ export function deleteLinesChange(
       if (!keep) delete rules[id];
     }
   }
+
+  /** The line that stays nearest a deleted one: the next, else the one before. */
+  const nearest = (id: string): string | undefined => {
+    const i = pos.get(id);
+    if (i === undefined) return undefined;
+    for (let a = i + 1; a < sortedIds.length; a++) if (!gone.has(sortedIds[a])) return sortedIds[a];
+    for (let b = i - 1; b >= 0; b--) if (!gone.has(sortedIds[b])) return sortedIds[b];
+    return undefined;
+  };
+  for (const sid of Object.keys(d.sheets)) {
+    const charts = d.sheets[sid].charts;
+    if (!charts) continue;
+    for (const id of Object.keys(charts)) {
+      const chart = charts[id];
+      const src = chart.source;
+      let keep = true;
+      if (src?.sheetId === sheetId) {
+        // The deleted lines run the way the chart's series do, or across them.
+        if ((src.seriesIn === 'rows') === (axis === 'row')) {
+          for (const line of Object.keys(chart.series ?? {})) {
+            if (gone.has(line)) delete chart.series[line];
+          }
+          if (src.labelLine !== undefined && gone.has(src.labelLine)) delete src.labelLine;
+          keep = Object.keys(chart.series ?? {}).length > 0;
+        } else {
+          if (src.nameLine !== undefined && gone.has(src.nameLine)) delete src.nameLine;
+          const span = { [startKey]: src.valueStart, [endKey]: src.valueEnd };
+          keep = repair(span);
+          if (keep && src.valueStart !== span[startKey]) src.valueStart = span[startKey];
+          if (keep && src.valueEnd !== span[endKey]) src.valueEnd = span[endKey];
+        }
+      }
+      // Its own cell: on this sheet, and perhaps on a deleted line.
+      const anchorKey = axis === 'row' ? 'anchorRow' : 'anchorCol';
+      if (keep && sid === sheetId && gone.has(chart[anchorKey])) {
+        const to = nearest(chart[anchorKey]);
+        if (to === undefined) keep = false;
+        else chart[anchorKey] = to;
+      }
+      if (!keep) delete charts[id];
+    }
+    if (Object.keys(charts).length === 0) delete d.sheets[sid].charts;
+  }
+}
+
+/**
+ * Delete a sheet. Formulas on other sheets that named it now name `#REF!`, and
+ * a chart on another sheet that drew its cells goes with it: there is nothing
+ * left for it to draw. Self-contained: `updateDoc` runs it in the worker.
+ */
+export function deleteSheetChange(d: any, deletedId: string): void {
+  const pattern = new RegExp(`S\\{${deletedId}\\}`, 'g');
+  for (const [sheetId, sheet] of Object.entries(d.sheets) as [string, any][]) {
+    if (sheetId === deletedId) continue;
+    for (const [, cell] of Object.entries(sheet.cells || {}) as [string, any][]) {
+      if (cell.value?.includes(`S{${deletedId}}`)) {
+        cell.value = cell.value.replace(pattern, 'S{#REF!}');
+      }
+    }
+    if (sheet.charts) {
+      for (const id of Object.keys(sheet.charts)) {
+        if (sheet.charts[id].source?.sheetId === deletedId) delete sheet.charts[id];
+      }
+      if (Object.keys(sheet.charts).length === 0) delete sheet.charts;
+    }
+  }
+  delete d.sheets[deletedId];
 }

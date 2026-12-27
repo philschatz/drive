@@ -107,6 +107,46 @@ export interface DataValidationRule {
   source: ConditionalFormatRange & { sheetId: string };
 }
 
+/** One series of a chart: a row (or column) of its source, keyed by that line's id. */
+export interface DataGridChartSeries {
+  /** Stacking and legend order, lowest first. */
+  index: number;
+  color?: string;
+}
+
+/**
+ * The cells a chart reads, on any sheet. With `seriesIn: 'rows'` each series is
+ * a row: `labelLine` is the row holding the bars' labels, `nameLine` the column
+ * holding the series' names, and `valueStart`…`valueEnd` the columns holding
+ * the values (one bar per column). With `'columns'` the two axes swap:
+ * `labelLine` is a column, `nameLine` a row, and the values span rows.
+ */
+export interface DataGridChartSource {
+  sheetId: string;
+  seriesIn: 'rows' | 'columns';
+  labelLine?: string;
+  nameLine?: string;
+  valueStart: string;
+  valueEnd: string;
+}
+
+/**
+ * A chart, shown in a panel that opens from the cell it is anchored on
+ * (`anchorRow` / `anchorCol`, on the chart's own sheet). The one kind is a
+ * stacked horizontal bar: what Google Sheets exports to xlsx as a stacked
+ * `barChart`. Everything is a row/column id, so inserting or moving lines
+ * keeps a chart on the same cells, and the series keep their order and gaps.
+ */
+export interface DataGridChart {
+  type: 'stackedBar';
+  title?: string;
+  anchorRow: string;
+  anchorCol: string;
+  source: DataGridChartSource;
+  /** Keyed by the id of the row (or column) each series reads. */
+  series: Record<string, DataGridChartSeries>;
+}
+
 export interface DataGridSheet {
   '@type': 'Sheet';
   name: string;
@@ -122,6 +162,7 @@ export interface DataGridSheet {
   formats?: Record<string, FormatRange>;
   conditionalFormats?: Record<string, ConditionalFormatRule>;
   dataValidations?: Record<string, DataValidationRule>;
+  charts?: Record<string, DataGridChart>;
 }
 
 export interface DataGridDocument {
@@ -212,6 +253,25 @@ const dataValidationRuleSchema = obj({
   }),
 });
 
+const chartSchema = obj({
+  type: str({ enum: ['stackedBar'] }),
+  title: str({ optional: true }),
+  anchorRow: str({ pattern: DATAGRID_ID_RE }),
+  anchorCol: str({ pattern: DATAGRID_ID_RE }),
+  source: obj({
+    sheetId: str({ pattern: DATAGRID_SHEET_ID_RE }),
+    seriesIn: str({ enum: ['rows', 'columns'] }),
+    labelLine: str({ optional: true }),
+    nameLine: str({ optional: true }),
+    valueStart: str(),
+    valueEnd: str(),
+  }),
+  series: record(obj({
+    index: num(),
+    color: str({ pattern: HEX_COLOR_RE, optional: true }),
+  }), { keyPattern: DATAGRID_ID_RE }),
+});
+
 const dataGridSheetSchema = obj({
   '@type': str({ enum: ['Sheet'] }),
   name: str(),
@@ -225,6 +285,7 @@ const dataGridSheetSchema = obj({
   formats: record(formatRangeSchema, { optional: true }),
   conditionalFormats: record(conditionalFormatRuleSchema, { optional: true }),
   dataValidations: record(dataValidationRuleSchema, { optional: true }),
+  charts: record(chartSchema, { optional: true, keyPattern: DATAGRID_ID_RE }),
 });
 
 export const dataGridDocumentSchema = obj({
@@ -234,11 +295,35 @@ export const dataGridDocumentSchema = obj({
   sheets: record(dataGridSheetSchema, { keyPattern: DATAGRID_SHEET_ID_RE }),
 });
 
+/** The ids of a sheet's rows and columns, as sets. */
+interface LineIds { rowIds: ReadonlySet<string>; colIds: ReadonlySet<string> }
+
+/**
+ * Each sheet's line ids, collected the first time something asks. A formula
+ * may point at any sheet, and a large one has tens of thousands of rows:
+ * collecting them per reference made validating an imported workbook take
+ * minutes (133 s for one with 117,000 cells in a sheet), in the worker that
+ * also has to serve the sheet being opened.
+ */
+function lineIdsBySheet(allSheets: Record<string, any>): (sheetId: string) => LineIds | undefined {
+  const known = new Map<string, LineIds | undefined>();
+  return (sheetId) => {
+    if (known.has(sheetId)) return known.get(sheetId);
+    const sheet = allSheets[sheetId];
+    const ids = sheet?.rows && sheet?.columns
+      ? { rowIds: new Set(Object.keys(sheet.rows)), colIds: new Set(Object.keys(sheet.columns)) }
+      : undefined;
+    known.set(sheetId, ids);
+    return ids;
+  };
+}
+
 function checkSheetDependencies(
   sheet: any,
   sheetId: string,
   allSheets: Record<string, any>,
   allSheetIds: ReadonlySet<string>,
+  lineIdsOf: (sheetId: string) => LineIds | undefined,
   pathPrefix: string[],
   errors: ValidationError[],
 ): void {
@@ -248,8 +333,8 @@ function checkSheetDependencies(
 
   if (!columns || !rows || !cells) return;
 
-  const colIds = new Set(Object.keys(columns));
-  const rowIds = new Set(Object.keys(rows));
+  const own = lineIdsOf(sheetId)!;
+  const { colIds, rowIds } = own;
 
   const formats = sheet.formats;
   if (formats) {
@@ -292,6 +377,13 @@ function checkSheetDependencies(
           validateRangeIds(source, `${id}.source`, target.rows, target.columns, rulePath, errors);
         }
       }
+    }
+  }
+
+  const charts = sheet.charts;
+  if (charts) {
+    for (const [id, chart] of Object.entries(charts) as [string, any][]) {
+      checkChartDependencies(chart, [...pathPrefix, 'charts', id], rows, columns, allSheets, allSheetIds, errors);
     }
   }
 
@@ -357,9 +449,9 @@ function checkSheetDependencies(
           });
         }
         // Validate row/col IDs against the target sheet (or current sheet if no S{} part)
-        const targetSheet = referencedSheetId ? allSheets[referencedSheetId] : sheet;
-        const targetRowIds = targetSheet?.rows ? new Set(Object.keys(targetSheet.rows)) : rowIds;
-        const targetColIds = targetSheet?.columns ? new Set(Object.keys(targetSheet.columns)) : colIds;
+        const target = referencedSheetId ? lineIdsOf(referencedSheetId) : own;
+        const targetRowIds = target?.rowIds ?? rowIds;
+        const targetColIds = target?.colIds ?? colIds;
         if (absRowId && !targetRowIds.has(absRowId)) {
           errors.push({
             path: [...pathPrefix, 'cells', key, 'value'],
@@ -379,11 +471,76 @@ function checkSheetDependencies(
   }
 }
 
+/**
+ * A chart's ids: its anchor on its own sheet, and everything in `source` on the
+ * source sheet — series and the label line along one axis, the name line and
+ * the value span along the other (which is which follows `seriesIn`).
+ */
+function checkChartDependencies(
+  chart: any,
+  path: string[],
+  rows: Record<string, any>,
+  columns: Record<string, any>,
+  allSheets: Record<string, any>,
+  allSheetIds: ReadonlySet<string>,
+  errors: ValidationError[],
+): void {
+  if (!chart || typeof chart !== 'object') return;
+  const missing = (field: string[], kind: string, id: string) => errors.push({
+    path: [...path, ...field],
+    message: `Chart references non-existent ${kind} "${id}"`,
+    kind: 'dependency',
+  });
+  if (typeof chart.anchorRow === 'string' && !(chart.anchorRow in rows)) missing(['anchorRow'], 'row', chart.anchorRow);
+  if (typeof chart.anchorCol === 'string' && !(chart.anchorCol in columns)) missing(['anchorCol'], 'column', chart.anchorCol);
+
+  const source = chart.source;
+  if (!source || typeof source.sheetId !== 'string') return;
+  const target = allSheets[source.sheetId];
+  if (!allSheetIds.has(source.sheetId) || !target?.rows || !target?.columns) {
+    errors.push({
+      path: [...path, 'source', 'sheetId'],
+      message: `Chart source references non-existent sheet "${source.sheetId}"`,
+      kind: 'dependency',
+    });
+    return;
+  }
+  const byRows = source.seriesIn !== 'columns';
+  const seriesLines: Record<string, any> = byRows ? target.rows : target.columns;
+  const valueLines: Record<string, any> = byRows ? target.columns : target.rows;
+  const seriesKind = byRows ? 'row' : 'column';
+  const valueKind = byRows ? 'column' : 'row';
+
+  if (typeof source.labelLine === 'string' && !(source.labelLine in seriesLines)) missing(['source', 'labelLine'], seriesKind, source.labelLine);
+  if (typeof source.nameLine === 'string' && !(source.nameLine in valueLines)) missing(['source', 'nameLine'], valueKind, source.nameLine);
+  const startOk = typeof source.valueStart === 'string' && source.valueStart in valueLines;
+  const endOk = typeof source.valueEnd === 'string' && source.valueEnd in valueLines;
+  if (typeof source.valueStart === 'string' && !startOk) missing(['source', 'valueStart'], valueKind, source.valueStart);
+  if (typeof source.valueEnd === 'string' && !endOk) missing(['source', 'valueEnd'], valueKind, source.valueEnd);
+  if (startOk && endOk) {
+    const a = valueLines[source.valueStart]?.index;
+    const b = valueLines[source.valueEnd]?.index;
+    if (typeof a === 'number' && typeof b === 'number' && a > b) {
+      errors.push({
+        path: [...path, 'source', 'valueStart'],
+        message: `Chart values start "${source.valueStart}" is after their end "${source.valueEnd}" (reversed range)`,
+        kind: 'dependency',
+      });
+    }
+  }
+  if (chart.series && typeof chart.series === 'object') {
+    for (const lineId of Object.keys(chart.series)) {
+      if (!(lineId in seriesLines)) missing(['series', lineId], seriesKind, lineId);
+    }
+  }
+}
+
 export function checkDataGridDependencies(doc: any, errors: ValidationError[]): void {
   const sheets = doc.sheets;
   if (!sheets) return;
 
   const allSheetIds = new Set(Object.keys(sheets));
+  const lineIdsOf = lineIdsBySheet(sheets);
 
   const sheetIndices = new Map<number, string>();
   for (const [id, sheet] of Object.entries(sheets)) {
@@ -398,7 +555,7 @@ export function checkDataGridDependencies(doc: any, errors: ValidationError[]): 
       sheetIndices.set(idx, id);
     }
 
-    checkSheetDependencies(sheet, id, sheets, allSheetIds, ['sheets', id], errors);
+    checkSheetDependencies(sheet, id, sheets, allSheetIds, lineIdsOf, ['sheets', id], errors);
   }
 }
 

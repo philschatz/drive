@@ -615,3 +615,239 @@
 .datagrid-col-header[data-mark="removed"], .datagrid-row-header[data-mark="removed"], [data-sheet-tab][data-mark="removed"] {
   box-shadow: inset 0 -3px 0 var(--diff-removed);
 }
+
+/* ── Charts ────────────────────────────────────────────────────────────── */
+
+/* A cell a chart is anchored on: its icon sits at the cell's right edge (left
+   of a dropdown's arrow), and the whole cell opens the chart. */
+.datagrid-cell.has-chart {
+  cursor: pointer;
+}
+.datagrid-cell.has-chart > span {
+  padding-right: 22px;
+}
+.datagrid-chart-icon {
+  position: absolute;
+  top: 0;
+  right: 2px;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  font-size: 18px;
+  color: var(--md-sys-color-primary);
+  pointer-events: none;
+}
+.datagrid-cell.has-dropdown .datagrid-chart-icon {
+  right: 20px;
+}
+.datagrid-cell.has-dropdown.has-chart > span {
+  padding-right: 40px;
+}
+/* Drawn, not written, like the dropdown's arrow: the cell's text stays its value. */
+.datagrid-chart-icon::before {
+  content: 'bar_chart';
+}
+
+/* The chart itself (StackedBarChart, in the chart panel). Series without a
+   stored colour take these, in order. Each set was checked with the dataviz
+   palette validator against the sheet surface it is drawn on (light #F9F9FF,
+   dark #282A2F): neighbours stay apart for colour-blind readers, and the dark
+   steps clear 3:1 against the surface. Four light steps do not (orange, aqua,
+   yellow, magenta), which is why the legend and the table always accompany
+   the bars. */
+.dg-chart {
+  --chart-surface: var(--md-app-sheet);
+  --chart-series-1: #257de0;
+  --chart-series-2: #f47230;
+  --chart-series-3: #00b894;
+  --chart-series-4: #f2a600;
+  --chart-series-5: #ee7fac;
+  --chart-series-6: #008a17;
+  --chart-series-7: #6a4ce2;
+  --chart-series-8: #ec4647;
+  color: var(--md-sys-color-on-surface);
+  font-size: 0.875rem;
+}
+.dark .dg-chart {
+  --chart-series-1: #338ced;
+  --chart-series-2: #e76624;
+  --chart-series-3: #00a888;
+  --chart-series-4: #d28e05;
+  --chart-series-5: #e24d8b;
+  --chart-series-6: #0aac23;
+  --chart-series-7: #9887ef;
+  --chart-series-8: #eb6263;
+}
+
+.dg-chart-swatch {
+  display: inline-block;
+  flex-shrink: 0;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  background: var(--seg);
+}
+
+.dg-chart-readout {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 2.5rem;
+  margin: 4px 0;
+}
+.dg-chart-readout strong {
+  font-size: 1rem;
+  font-weight: 600;
+}
+.dg-chart-readout-what {
+  color: var(--md-sys-color-on-surface-variant);
+  min-width: 0;
+}
+
+/* label | bars | total. The label column takes what its text needs, up to 40%. */
+.dg-chart-plot {
+  display: grid;
+  grid-template-columns: fit-content(40%) minmax(0, 1fr) auto;
+  column-gap: 8px;
+  align-items: stretch;
+}
+.dg-chart-label {
+  align-self: center;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+  color: var(--md-sys-color-on-surface-variant);
+}
+/* A row is taller than its bar: the gridlines run the row's full height, so
+   they join up from bar to bar, and the row is the bar's pointer target. */
+.dg-chart-track {
+  position: relative;
+  height: 32px;
+  cursor: default;
+}
+.dg-chart-grid {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  margin-left: -0.5px;
+  background: var(--md-sys-color-outline-variant);
+}
+.dg-chart-grid.zero {
+  background: var(--md-sys-color-outline);
+}
+.dg-chart-seg {
+  position: absolute;
+  top: 6px;
+  height: 20px;
+  background: var(--seg);
+  /* The gap between neighbours is the surface showing, not a border on the mark. */
+  box-shadow: 0 0 0 1px var(--chart-surface);
+  transition: opacity 120ms;
+}
+.dg-chart-seg.end-right {
+  border-radius: 0 4px 4px 0;
+}
+.dg-chart-seg.end-left {
+  border-radius: 4px 0 0 4px;
+}
+.dg-chart-seg.dim {
+  opacity: 0.3;
+}
+.dg-chart-total {
+  align-self: center;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* Heads the totals from above the bars. On the axis row it sat against the
+   last tick's label and read as one phrase with it ("1,500 Total"). */
+.dg-chart-total-head {
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 0.75rem;
+  align-self: end;
+  padding-bottom: 2px;
+}
+.dg-chart-axis {
+  position: relative;
+  height: 1.5rem;
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+.dg-chart-axis > span {
+  position: absolute;
+  top: 4px;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+.dg-chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 4px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.dg-chart-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 16px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.dg-chart-legend-item:hover,
+.dg-chart-legend-item.on {
+  background: var(--md-sys-color-surface-container-highest);
+}
+.dg-chart-legend-item:focus-visible {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: -2px;
+}
+
+.dg-chart-table {
+  margin-top: 8px;
+}
+.dg-chart-table > summary {
+  min-height: 40px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  color: var(--md-sys-color-primary);
+  font-weight: 500;
+}
+.dg-chart-table-scroll {
+  overflow-x: auto;
+}
+.dg-chart-table table {
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.dg-chart-table th,
+.dg-chart-table td {
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--md-sys-color-outline-variant);
+  text-align: right;
+  font-weight: 400;
+}
+.dg-chart-table thead th,
+.dg-chart-table tfoot th,
+.dg-chart-table tfoot td {
+  font-weight: 600;
+}
+.dg-chart-table th[scope="row"] {
+  text-align: left;
+}
+.dg-chart-table th[scope="row"] .dg-chart-swatch {
+  margin-right: 6px;
+}

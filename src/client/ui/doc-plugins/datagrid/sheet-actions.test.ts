@@ -1,6 +1,6 @@
 import {
   effectiveFrozenCount, applyFreezeCount, applyItemSize, SIZE_LIMITS, DEFAULT_ROW_HEIGHT,
-  deleteLinesChange,
+  deleteLinesChange, deleteSheetChange,
 } from './sheet-actions';
 
 describe('effectiveFrozenCount', () => {
@@ -234,5 +234,147 @@ describe('deleteLinesChange', () => {
   it('ignores an unknown sheet id', () => {
     const doc = makeDoc();
     expect(() => run(doc, 'nope', 'row', {}, ['r1'], rows)).not.toThrow();
+  });
+});
+
+describe('deleteLinesChange: charts', () => {
+  const run = new Function('return ' + deleteLinesChange.toString())() as typeof deleteLinesChange;
+  const rows = ['r1', 'r2', 'r3', 'r4', 'r5'];
+  const cols = ['c1', 'c2', 'c3', 'c4'];
+  /** Data on s1 (labels in row 1, names in column 1); the charts are on s2 and s1. */
+  const makeDoc = () => ({
+    sheets: {
+      s1: {
+        rows: Object.fromEntries(rows.map((id, i) => [id, { index: i + 1 }])),
+        columns: Object.fromEntries(cols.map((id, i) => [id, { index: i + 1 }])),
+        cells: {},
+        charts: {
+          // Shown on r5:c4 of the sheet it reads.
+          own: {
+            type: 'stackedBar', anchorRow: 'r5', anchorCol: 'c4',
+            source: { sheetId: 's1', seriesIn: 'rows', labelLine: 'r1', nameLine: 'c1', valueStart: 'c2', valueEnd: 'c3' },
+            series: { r2: { index: 1 }, r3: { index: 2 } },
+          },
+        },
+      } as any,
+      s2: {
+        rows: { h1: { index: 1 } },
+        columns: { k1: { index: 1 } },
+        cells: {},
+        charts: {
+          byRows: {
+            type: 'stackedBar', anchorRow: 'h1', anchorCol: 'k1',
+            source: { sheetId: 's1', seriesIn: 'rows', labelLine: 'r1', nameLine: 'c1', valueStart: 'c2', valueEnd: 'c4' },
+            series: { r2: { index: 2, color: '#112233' }, r3: { index: 1 }, r5: { index: 3 } },
+          },
+          byCols: {
+            type: 'stackedBar', anchorRow: 'h1', anchorCol: 'k1',
+            source: { sheetId: 's1', seriesIn: 'columns', labelLine: 'c1', nameLine: 'r1', valueStart: 'r2', valueEnd: 'r4' },
+            series: { c2: { index: 1 }, c3: { index: 2 } },
+          },
+        },
+      } as any,
+    },
+  });
+
+  it('drops the series on deleted rows and keeps the others as they were', () => {
+    const doc = makeDoc();
+    run(doc, 's1', 'row', {}, ['r3'], rows);
+    const chart = doc.sheets.s2.charts.byRows;
+    expect(chart.series).toEqual({ r2: { index: 2, color: '#112233' }, r5: { index: 3 } });
+    expect(chart.source).toEqual({ sheetId: 's1', seriesIn: 'rows', labelLine: 'r1', nameLine: 'c1', valueStart: 'c2', valueEnd: 'c4' });
+  });
+
+  it('pulls the value span off deleted lines, for a chart whose values run that way', () => {
+    const doc = makeDoc();
+    // Rows are the bars of the by-columns chart: its span r2..r4 loses both ends.
+    run(doc, 's1', 'row', {}, ['r2', 'r4'], rows);
+    expect(doc.sheets.s2.charts.byCols.source).toMatchObject({ valueStart: 'r3', valueEnd: 'r3' });
+    expect(doc.sheets.s2.charts.byCols.series).toEqual({ c2: { index: 1 }, c3: { index: 2 } });
+    // Columns are the bars of the by-rows chart.
+    const doc2 = makeDoc();
+    run(doc2, 's1', 'col', {}, ['c4'], cols);
+    expect(doc2.sheets.s2.charts.byRows.source).toMatchObject({ valueStart: 'c2', valueEnd: 'c3' });
+  });
+
+  it('forgets a deleted label or name line, and keeps the chart', () => {
+    const doc = makeDoc();
+    run(doc, 's1', 'row', {}, ['r1'], rows);
+    expect('labelLine' in doc.sheets.s2.charts.byRows.source).toBe(false);   // row 1 labelled its bars
+    expect('nameLine' in doc.sheets.s2.charts.byCols.source).toBe(false);    // and named the other's series
+    expect(Object.keys(doc.sheets.s2.charts.byRows.series)).toEqual(['r2', 'r3', 'r5']);
+    const doc2 = makeDoc();
+    run(doc2, 's1', 'col', {}, ['c1'], cols);
+    expect('nameLine' in doc2.sheets.s2.charts.byRows.source).toBe(false);
+    expect('labelLine' in doc2.sheets.s2.charts.byCols.source).toBe(false);
+  });
+
+  it('removes a chart left with no series, or with no values', () => {
+    const doc = makeDoc();
+    run(doc, 's1', 'row', {}, ['r2', 'r3', 'r5'], rows);
+    expect(doc.sheets.s2.charts.byRows).toBeUndefined();
+    expect(doc.sheets.s2.charts.byCols).toBeDefined();          // r4 is still a bar
+    const doc2 = makeDoc();
+    run(doc2, 's1', 'col', {}, ['c2', 'c3'], cols);
+    expect(doc2.sheets.s1.charts).toBeUndefined();               // its only values were c2..c3: the map goes too
+    expect(doc2.sheets.s2.charts.byCols).toBeUndefined();        // both its series
+    expect(doc2.sheets.s2.charts.byRows.source).toMatchObject({ valueStart: 'c4', valueEnd: 'c4' });
+  });
+
+  it('moves a chart shown on a deleted line to the nearest line that stays', () => {
+    const doc = makeDoc();
+    run(doc, 's1', 'row', {}, ['r5'], rows);          // the last row: back to r4
+    expect(doc.sheets.s1.charts.own).toMatchObject({ anchorRow: 'r4', anchorCol: 'c4' });
+    const doc2 = makeDoc();
+    run(doc2, 's1', 'col', {}, ['c4'], cols);         // likewise for columns
+    expect(doc2.sheets.s1.charts.own).toMatchObject({ anchorRow: 'r5', anchorCol: 'c3' });
+    const doc3 = makeDoc();
+    doc3.sheets.s1.charts.own.anchorRow = 'r4';
+    run(doc3, 's1', 'row', {}, ['r4'], rows);         // a middle row: on to the next
+    expect(doc3.sheets.s1.charts.own.anchorRow).toBe('r5');
+  });
+
+  it('leaves alone a chart that neither reads the sheet nor is on it', () => {
+    const doc = makeDoc();
+    doc.sheets.s2.charts.byRows.source.sheetId = 's2';
+    const before = JSON.stringify(doc.sheets.s2.charts.byRows);
+    run(doc, 's1', 'row', {}, ['r2', 'r3', 'r5'], rows);
+    expect(JSON.stringify(doc.sheets.s2.charts.byRows)).toBe(before);
+  });
+});
+
+describe('deleteSheetChange', () => {
+  const run = new Function('return ' + deleteSheetChange.toString())() as typeof deleteSheetChange;
+  const chart = (sheetId: string) => ({
+    type: 'stackedBar', anchorRow: 'r1', anchorCol: 'c1',
+    source: { sheetId, seriesIn: 'rows', valueStart: 'c1', valueEnd: 'c1' },
+    series: { r1: { index: 1 } },
+  });
+
+  it('deletes the sheet, and marks the formulas that named it', () => {
+    const doc: any = {
+      sheets: {
+        s1: { cells: { 'r1:c1': { value: '=S{s2}R{a}C{b}+S{s3}R{a}C{b}' }, 'r2:c1': { value: 'plain' } } },
+        s2: { cells: {} },
+        s3: { cells: {} },
+      },
+    };
+    run(doc, 's2');
+    expect(Object.keys(doc.sheets)).toEqual(['s1', 's3']);
+    expect(doc.sheets.s1.cells['r1:c1'].value).toBe('=S{#REF!}R{a}C{b}+S{s3}R{a}C{b}');
+    expect(doc.sheets.s1.cells['r2:c1'].value).toBe('plain');
+  });
+
+  it('removes the charts on other sheets that read the deleted one, and only those', () => {
+    const doc: any = {
+      sheets: {
+        s1: { cells: {}, charts: { a: chart('s2'), b: chart('s1') } },
+        s2: { cells: {}, charts: { c: chart('s2') } },
+        s3: { cells: {}, charts: { d: chart('s2') } },
+      },
+    };
+    run(doc, 's2');
+    expect(Object.keys(doc.sheets.s1.charts)).toEqual(['b']);
+    expect('charts' in doc.sheets.s3).toBe(false);       // its only chart: the map goes too
   });
 });

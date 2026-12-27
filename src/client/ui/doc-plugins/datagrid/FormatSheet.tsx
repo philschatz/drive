@@ -84,6 +84,7 @@ export function FormatSheet({
   onClear,
   onOpenConditional,
   onOpenDropdowns,
+  onOpenCharts,
   onOpenColor,
   onOpenNumberFormat,
   onOpenFontFamily,
@@ -98,6 +99,8 @@ export function FormatSheet({
   onOpenConditional: () => void;
   /** Open the list of this sheet's dropdowns. */
   onOpenDropdowns: () => void;
+  /** Open the list of this sheet's charts. */
+  onOpenCharts: () => void;
   /** Open the colour-only sheet for text or fill. */
   onOpenColor: (target: ColorTarget) => void;
   /** Open the number-format picker (a sibling sheet, so this one stays open). */
@@ -210,6 +213,10 @@ export function FormatSheet({
           <md-list-item type="button" data-testid="dropdowns-row" onClick={() => { onOpenChange(false); onOpenDropdowns(); }}>
             <md-icon slot="start">arrow_drop_down_circle</md-icon>
             <div slot="headline">Dropdowns</div>
+          </md-list-item>
+          <md-list-item type="button" data-testid="charts-row" onClick={() => { onOpenChange(false); onOpenCharts(); }}>
+            <md-icon slot="start">bar_chart</md-icon>
+            <div slot="headline">Charts</div>
           </md-list-item>
           <md-list-item type="button" onClick={() => { onClear(); }}>
             <md-icon slot="start">format_clear</md-icon>
