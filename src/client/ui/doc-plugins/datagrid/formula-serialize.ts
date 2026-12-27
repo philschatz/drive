@@ -60,6 +60,11 @@ type ResolvedRef = {
 /**
  * Resolve a cellRef to target indices. Cross-sheet refs use the target sheet's
  * lookups (and its totals for whole-col/whole-row expansion); '#REF!' if unresolvable.
+ *
+ * A reference that names a sheet resolves on that sheet or not at all: with no
+ * lookup for it, it is '#REF!', never looked up among the current sheet's ids.
+ * Imported sheets all have an `r1` and a `c1`, so those ids would be found
+ * there — and the reference would quietly point at the wrong sheet's cell.
  */
 function resolveRef(
   node: CellRef,
@@ -71,6 +76,7 @@ function resolveRef(
   totalCols?: number,
 ): ResolvedRef | '#REF!' {
   const targetLookups = node.sheet && sheetRowColLookup ? sheetRowColLookup(node.sheet.id) : undefined;
+  if (node.sheet && !targetLookups) return '#REF!';
   const rowLookup = targetLookups?.idToRowIndex ?? idToRowIndex;
   const colLookup = targetLookups?.idToColIndex ?? idToColIndex;
   const effectiveTotalRows = targetLookups?.totalRows ?? totalRows;

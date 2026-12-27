@@ -368,6 +368,10 @@ function findSurvivor(
  * - Range endpoint with deleted row/col → shrink to nearest surviving neighbor
  * - If no survivor exists → #REF!
  * Returns the rewritten formula string, or null if unchanged.
+ *
+ * `sheetId` is the sheet losing the lines, where the formula also lives. A
+ * reference that names another sheet is left as it is: imported sheets share
+ * their line ids (`r1`, `c1`, …), so a deleted id may well be one it names.
  */
 export function rewriteFormulaForDeletion(
   formula: string,
@@ -375,10 +379,12 @@ export function rewriteFormulaForDeletion(
   deletedColIds: ReadonlySet<string>,
   sortedRowIds: readonly string[],
   sortedColIds: readonly string[],
+  sheetId?: string,
 ): string | null {
   let changed = false;
 
   const ast = parseInternal(formula);
+  const onThisSheet = (ref: CellRef) => !ref.sheet || ref.sheet.id === sheetId;
 
   function makeError(start: number, end: number): ErrorLiteral {
     changed = true;
@@ -421,12 +427,14 @@ export function rewriteFormulaForDeletion(
     return mapFormulaNodes(node, (n, map) => {
       switch (n.type) {
         case 'cellRef': {
+          if (!onThisSheet(n)) return n;
           if (deletedRowIds.has(n.row.id) || deletedColIds.has(n.col.id)) {
             return makeError(n.start, n.end);
           }
           return n;
         }
         case 'range': {
+          if (!onThisSheet(n.from)) return n;
           const from = rewriteRangeEndpoint(n.from, 'from');
           const to = rewriteRangeEndpoint(n.to, 'to');
           if (from.type === 'error' || to.type === 'error') {
@@ -477,6 +485,8 @@ export function updateFormulasForDeletion(
   deletedColIds: ReadonlySet<string>,
   sortedRowIds: readonly string[],
   sortedColIds: readonly string[],
+  /** The sheet the cells are on and the lines are deleted from. */
+  sheetId?: string,
 ): Record<string, string> {
   const rewrites: Record<string, string> = {};
   for (const [key, cell] of Object.entries(cells)) {
@@ -486,7 +496,7 @@ export function updateFormulasForDeletion(
     if (deletedRowIds.has(rowId) || deletedColIds.has(colId)) continue;
     try {
       const result = rewriteFormulaForDeletion(
-        cell.value, deletedRowIds, deletedColIds, sortedRowIds, sortedColIds,
+        cell.value, deletedRowIds, deletedColIds, sortedRowIds, sortedColIds, sheetId,
       );
       if (result !== null) rewrites[key] = result;
     } catch {

@@ -877,7 +877,7 @@ function linePlugin(cfg: LineAxisConfig): GridPlugin {
             sh.cells,
             isRow ? deletedSet : new Set(),
             isRow ? new Set() : deletedSet,
-            sortedRowIds, sortedColIds,
+            sortedRowIds, sortedColIds, currentSheetId,
           );
           ctx.mutate(deleteLinesChange, [
             currentSheetId, axis, rewrites, idsToDelete, isRow ? sortedRowIds : sortedColIds,

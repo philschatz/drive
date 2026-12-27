@@ -485,6 +485,9 @@ function evaluateCondFormats(activeInfo: SheetInfo) {
 
   const rows = activeInfo.rows;
   const cols = activeInfo.cols;
+  // A rule is evaluated in the active sheet alone: a reference that names it
+  // resolves, one that names another sheet is #REF! (see `resolveRef`).
+  const ownLines = (id: string) => (id === activeSheetId ? { rowIds: rows, colIds: cols } : undefined);
 
   // Build lookup maps
   const rowIdxMap = new Map<string, number>();
@@ -528,7 +531,7 @@ function evaluateCondFormats(activeInfo: SheetInfo) {
           // a1ToInternal parses R1C1 with (r, c) as anchor so R[0]C[0] resolves to the
           // current cell; internalToA1 produces the absolute A1 address to evaluate.
           const canonical = a1ToInternal(formula, r, c, rows, cols);
-          const a1Formula = internalToA1(canonical, r, c, rows, cols, undefined, undefined, true);
+          const a1Formula = internalToA1(canonical, r, c, rows, cols, undefined, ownLines, true);
           try {
             hf.setCellContents({ sheet: 0, col: tmpCol, row: tmpRow }, a1Formula);
             const val = hf.getCellValue({ sheet: 0, col: tmpCol, row: tmpRow });

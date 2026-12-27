@@ -309,6 +309,18 @@ describe('buildSheetData', () => {
     expect(result[0][0]).toBe('=#REF!');
   });
 
+  // An import gives every sheet the same line ids (r1, c1, …), so finding an id
+  // on this sheet says nothing about a reference that names another one.
+  it('returns #REF! for a sheet whose lines are unknown, even when this sheet has the same ids', () => {
+    const cells = {
+      'r1:c1': { value: '={R{r1}C{c1}S{helper}}' },
+    };
+    expect(buildSheetData(cells, ['r1'], ['c1'])[0][0]).toBe('=#REF!');
+    // Its name is known, its lines are not.
+    const sheetNameLookup = (id: string) => id === 'helper' ? 'Helper' : undefined;
+    expect(buildSheetData(cells, ['r1'], ['c1'], sheetNameLookup, () => undefined)[0][0]).toBe('=#REF!');
+  });
+
   it('converts cross-sheet range references', () => {
     const cells = {
       'r0:c0': { value: '=SUM({R{rA}C{cX}S{sheet2}}:{R{rB}C{cY}S{sheet2}})' },
@@ -1157,6 +1169,29 @@ describe('rewriteFormulaForDeletion', () => {
       new Set(['r4']), new Set(), rowIds, colIds,
     )).toBe('=IF(SUM({R[r0]C[c0]}:{R[r3]C[c0]})>#REF!,{R[r0]C[c0]},0)');
   });
+
+  // Imported sheets share their line ids (r1, c1, …). Deleting this sheet's r2
+  // says nothing about another sheet's r2.
+  it('leaves a reference to another sheet alone, though it names a deleted id', () => {
+    expect(rewriteFormulaForDeletion(
+      '={R{r2}C{c0}S{helper}}+{R{r2}C{c0}}',
+      new Set(['r2']), new Set(), rowIds, colIds, 'data',
+    )).toBe('={R{r2}C{c0}S{helper}}+#REF!');
+  });
+
+  it('leaves a range on another sheet as it is', () => {
+    expect(rewriteFormulaForDeletion(
+      '=SUM({R{r0}C{c0}S{helper}}:{R{r3}C{c0}S{helper}})',
+      new Set(['r3']), new Set(), rowIds, colIds, 'data',
+    )).toBeNull();
+  });
+
+  it('rewrites a reference that names the sheet losing the line', () => {
+    expect(rewriteFormulaForDeletion(
+      '={R{r2}C{c0}S{data}}+SUM({R{r0}C{c0}S{data}}:{R{r3}C{c0}S{data}})',
+      new Set(['r2', 'r3']), new Set(), rowIds, colIds, 'data',
+    )).toBe('=#REF!+SUM({R{r0}C{c0}S{data}}:{R{r1}C{c0}S{data}})');
+  });
 });
 
 describe('updateFormulasForDeletion', () => {
@@ -1191,6 +1226,15 @@ describe('updateFormulasForDeletion', () => {
     const result = updateFormulasForDeletion(cells, new Set(), new Set(['c2']), rowIds, colIds);
     expect(result).toEqual({ 'r0:c0': '=#REF!' });
     expect(result).not.toHaveProperty('r0:c2');
+  });
+
+  it('rewrites for the sheet losing the line, not for another sheet with the same ids', () => {
+    const cells: Record<string, { value: string }> = {
+      'r0:c0': { value: '={R{r2}C{c0}S{helper}}' },  // another sheet's r2
+      'r0:c1': { value: '={R{r2}C{c0}}' },           // this sheet's r2
+    };
+    const result = updateFormulasForDeletion(cells, new Set(['r2']), new Set(), rowIds, colIds, 'data');
+    expect(result).toEqual({ 'r0:c1': '=#REF!' });
   });
 
   it('returns empty when no formulas are affected', () => {

@@ -106,4 +106,17 @@ describe('paste pipeline: HTML with formulas → stored values', () => {
     expect(a1).toBe('=B3+C3');
     expect(result['r2:c1']).toBe('42');
   });
+
+  // Imported sheets share their line ids (r1, c1, …), so `r1` on another sheet
+  // is also a row here. A copy carries no sheet names: a reference to another
+  // sheet has always come out as #REF!, and must not turn into this sheet's cell.
+  it('copies a reference to another sheet as #REF!, though this sheet has the same ids', () => {
+    const cells: Record<string, { value: string }> = {
+      'r0:c0': { value: '={R{r1}C{c1}S{helper}}+1' },
+      'r0:c1': { value: '={R{r1}C{c1}S{data}}+1' },  // names its own sheet
+    };
+    const range = { minRow: 0, maxRow: 0, minCol: 0, maxCol: 1 };
+    const clipData = buildClipboardData(cells, null, range, rowIds, colIds, 'data');
+    expect(clipData!.values[0]).toEqual(['=#REF!+1', '=R2C2+1']);
+  });
 });

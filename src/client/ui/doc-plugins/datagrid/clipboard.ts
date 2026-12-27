@@ -85,6 +85,10 @@ export function buildClipboardData(
 
   const rRows = refRowIds ?? gridRowIds;
   const rCols = refColIds ?? gridColIds;
+  // A copy carries no sheet names, so only a reference to this sheet survives
+  // it; one that names another sheet comes out as #REF!. This sheet's lines are
+  // the only ones offered, or another sheet's `r1` would be found among them.
+  const ownLines = (id: string) => (id === sheetId ? { rowIds: rRows, colIds: rCols } : undefined);
 
   const values: string[][] = [];
   const formats: (DataGridCellFormat | undefined)[][] = [];
@@ -105,7 +109,7 @@ export function buildClipboardData(
       const refR = refRowIds ? refRowIds.indexOf(rowId) : r;
       const refC = refColIds ? refColIds.indexOf(colId) : c;
       const clipVal = raw.startsWith('=')
-        ? internalToR1C1(raw, refR, refC, rRows, rCols)
+        ? internalToR1C1(raw, refR, refC, rRows, rCols, undefined, ownLines)
         : raw;
       row.push(clipVal);
 
