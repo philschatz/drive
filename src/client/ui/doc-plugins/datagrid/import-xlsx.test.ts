@@ -10,8 +10,9 @@ import ExcelJS from 'exceljs';
 
 jest.mock('../../worker-api');
 import * as api from '../../worker-api';
-import { importXlsxFile, coalesceRects, cellText } from './import-xlsx';
+import { importXlsxFile, coalesceRects, cellText, sheetIdsFromNames } from './import-xlsx';
 import { validateDocument } from '../../../../shared/schemas';
+import { DATAGRID_SHEET_ID_RE } from '../../../../shared/schemas/datagrid';
 
 const mock = api as unknown as { __reset(): void; __getDoc(id: string): any };
 
@@ -137,6 +138,40 @@ describe('importXlsxFile', () => {
     expect(validateDocument(doc)).toEqual([]);
   });
 
+  // The ids an import mints say where a line is: `r12:c3` is C12, on the sheet
+  // named in the id. Lines and sheets added later get the usual random ids.
+  it('names rows r1…, columns c1… and each sheet after its name', async () => {
+    const doc = await importBudget();
+    expect(Object.keys(doc.sheets).sort()).toEqual(['data', 'helper']);
+    for (const sheet of Object.values(doc.sheets) as any[]) {
+      const rowIds = [...positions(sheet.rows).keys()];
+      const colIds = [...positions(sheet.columns).keys()];
+      expect(rowIds).toEqual(rowIds.map((_, i) => `r${i + 1}`));
+      expect(colIds).toEqual(colIds.map((_, i) => `c${i + 1}`));
+    }
+    const { data, helper } = doc.sheets;
+    expect(data.cells['r2:c1'].value).toBe('Item');
+    expect(data.cells['r3:c2'].value).toBe('car:rideshare');
+    // A formula reads the same way: Helper!A3 is SORT(UNIQUE(Data!B3:B6)).
+    expect(helper.cells['r3:c1'].value).toBe('=SORT(UNIQUE({R[r3]C[c2]S{data}}:{R[r6]C[c2]S{data}}))');
+    // Lines created past a sheet's last cell continue the count: Helper's cells
+    // end at row 5 and the dropdown's source runs to row 20.
+    expect(Object.keys(helper.rows)).toHaveLength(20);
+    expect(helper.rows.r20).toEqual({ index: 20 });
+    const [rule] = Object.values(data.dataValidations) as any[];
+    expect(rule.source).toEqual({
+      sheetId: 'helper', rangeRowStart: 'r2', rangeRowEnd: 'r20', rangeColStart: 'c1', rangeColEnd: 'c1',
+    });
+  });
+
+  it('names a .csv\'s one sheet after the file', async () => {
+    const file = { name: 'Spending [2024].csv', type: 'text/csv', text: async () => 'a,b\n1,2\n' } as unknown as File;
+    const doc = mock.__getDoc(await importXlsxFile(file, jest.fn()));
+    expect(Object.keys(doc.sheets)).toEqual(['spending_2024']);
+    expect(doc.sheets.spending_2024.cells['r2:c2'].value).toBe('2');
+    expect(validateDocument(doc)).toEqual([]);
+  });
+
   // Seen in a Google export: a sheet with ~800 rows of values and 1,000 of
   // formatting ended in a bare <row r="1048576"> carrying only a height. Taken
   // at its word, that is a million rows, one 29 MB change, and an engine that
@@ -185,6 +220,41 @@ describe('importXlsxFile', () => {
     const file = { name: 'Broken.xlsx', arrayBuffer: async () => bytes } as unknown as File;
     await expect(importXlsxFile(file, jest.fn())).rejects.toThrow();
     expect(mock.__getDoc('doc-mock')).toBeUndefined();
+  });
+});
+
+describe('sheetIdsFromNames', () => {
+  it('makes an id of each name', () => {
+    expect(sheetIdsFromNames(['Joint Transactions', 'Sheet 1', 'PastMonth2', 'Spending [2024]', '2024']))
+      .toEqual(['joint_transactions', 'sheet_1', 'pastmonth2', 'spending_2024', '2024']);
+    expect(sheetIdsFromNames(['Übersicht', 'Café & Bar'])).toEqual(['ubersicht', 'cafe_bar']);
+  });
+
+  it('numbers a name that comes out the same as another', () => {
+    expect(sheetIdsFromNames(['Q1 2024', 'Q1-2024', 'Q1_2024'])).toEqual(['q1_2024', 'q1_2024_2', 'q1_2024_3']);
+  });
+
+  it('gives a sheet the id of its own name before a duplicate can take it', () => {
+    expect(sheetIdsFromNames(['Q1 2024', 'Q1-2024', 'Q1 2024 2'])).toEqual(['q1_2024', 'q1_2024_3', 'q1_2024_2']);
+  });
+
+  it('calls a sheet "sheet" when its name has no letter or digit to keep', () => {
+    expect(sheetIdsFromNames(['予算', '!!!', 'Sheet'])).toEqual(['sheet_2', 'sheet_3', 'sheet']);
+  });
+
+  it('cuts a long name at 31 characters, never ending on `_`', () => {
+    expect(sheetIdsFromNames(['Monthly Summary Of Everything 2024'])).toEqual(['monthly_summary_of_everything_2']);
+    expect(sheetIdsFromNames(['Monthly Summary Of Everythings 2024'])).toEqual(['monthly_summary_of_everythings']);
+    // Two names alike in their first 31 characters still get an id each.
+    expect(sheetIdsFromNames(['Monthly Summary Of Everything 2024', 'Monthly Summary Of Everything 2025']))
+      .toEqual(['monthly_summary_of_everything_2', 'monthly_summary_of_everything_3']);
+  });
+
+  it('always gives ids the schema takes, each one once', () => {
+    const names = ['', ' ', '_', '__proto__', 'A'.repeat(40), 'A'.repeat(40), 'a b', 'a_b', 'a  b', 'Sheet', 'sheet', '予算'];
+    const ids = sheetIdsFromNames(names);
+    expect(new Set(ids).size).toBe(names.length);
+    for (const id of ids) expect(id).toMatch(DATAGRID_SHEET_ID_RE);
   });
 });
 

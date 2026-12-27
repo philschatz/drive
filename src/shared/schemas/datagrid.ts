@@ -5,12 +5,25 @@ import {
 } from './core';
 
 /**
- * Sheet / column / row ids are all minted by `shortId()`
+ * Sheet / column / row ids made in the app are minted by `shortId()`
  * (`Math.random().toString(36).slice(2, 10)`), i.e. up to 8 base-36 chars. The
  * lenient bound tolerates the odd short draw. Cell keys (`rowId:colId`) are
  * validated more thoroughly — including that both halves exist — in checkDeps.
+ *
+ * The xlsx/csv importer mints ids that can be read instead: rows `r1`, `r2`, …
+ * and columns `c1`, `c2`, … by position, so `r12:c3` is C12. Every imported
+ * sheet has an `r1`: a line id is unique within its sheet, never across the
+ * document, and a reference's ids mean nothing without the sheet it names.
  */
 export const DATAGRID_ID_RE = /^[0-9a-z]{1,12}$/;
+
+/**
+ * A sheet's id. Whatever `DATAGRID_ID_RE` takes, and what the importer makes of
+ * a sheet's name (`sheetIdsFromNames`): up to 31 characters, the length Excel
+ * allows a name, with single `_` between words — `joint_transactions`. No `_`
+ * first, last or doubled, which also keeps `__proto__` from being a key.
+ */
+export const DATAGRID_SHEET_ID_RE = /^(?=.{1,31}$)[0-9a-z]+(?:_[0-9a-z]+)*$/;
 
 export interface DataGridColumn {
   index: number;
@@ -191,7 +204,7 @@ const dataValidationRuleSchema = obj({
   index: num({ min: 0 }),
   ranges: record(conditionalFormatRangeSchema),
   source: obj({
-    sheetId: str({ pattern: DATAGRID_ID_RE }),
+    sheetId: str({ pattern: DATAGRID_SHEET_ID_RE }),
     rangeRowStart: str(),
     rangeRowEnd: str(),
     rangeColStart: str(),
@@ -218,7 +231,7 @@ export const dataGridDocumentSchema = obj({
   '@type': str({ enum: ['DataGrid'] }),
   name: str(),
   description: str({ optional: true }),
-  sheets: record(dataGridSheetSchema, { keyPattern: DATAGRID_ID_RE }),
+  sheets: record(dataGridSheetSchema, { keyPattern: DATAGRID_SHEET_ID_RE }),
 });
 
 function checkSheetDependencies(

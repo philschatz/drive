@@ -82,6 +82,43 @@ function unwrapDummyFunction(f: string): string {
   return inner || f;
 }
 
+/** The longest sheet id: `DATAGRID_SHEET_ID_RE` allows 31, the length Excel allows a sheet name. */
+const SHEET_ID_MAX = 31;
+
+/**
+ * An id for each sheet, made from its name so that it can be read: lower case,
+ * without accents, every run of anything else as one `_` — "Joint Transactions"
+ * is `joint_transactions`. Ids are what `DATAGRID_SHEET_ID_RE` takes.
+ *
+ * Two names can come out alike ("Q1 2024", "Q1-2024"), and one with no Latin
+ * letter or digit comes out empty and is called `sheet`. Those take the first
+ * free of `name`, `name_2`, `name_3`, … — but only once every sheet whose own
+ * name is free has taken it, so "Q1 2024 2" is `q1_2024_2` wherever it stands.
+ */
+export function sheetIdsFromNames(names: string[]): string[] {
+  const slugs = names.map(name => name
+    .normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    .replace(/[^0-9a-z]+/g, '_').replace(/^_|_$/g, '')
+    .slice(0, SHEET_ID_MAX).replace(/_$/, ''));
+  const ids: (string | undefined)[] = names.map(() => undefined);
+  const used = new Set<string>();
+  slugs.forEach((slug, i) => {
+    if (slug && !used.has(slug)) { ids[i] = slug; used.add(slug); }
+  });
+  slugs.forEach((slug, i) => {
+    if (ids[i] !== undefined) return;
+    const base = slug || 'sheet';
+    let id = base;
+    for (let n = 2; used.has(id); n++) {
+      const suffix = `_${n}`;
+      id = base.slice(0, SHEET_ID_MAX - suffix.length).replace(/_$/, '') + suffix;
+    }
+    ids[i] = id;
+    used.add(id);
+  });
+  return ids as string[];
+}
+
 /** A .csv file, by name or (with no telling extension) by its MIME type. */
 function isCsv(file: File): boolean {
   return /\.csv$/i.test(file.name) || (!/\.xlsx$/i.test(file.name) && file.type === 'text/csv');
@@ -97,6 +134,13 @@ function isCsv(file: File): boolean {
  * so everything below reads it the way it reads an xlsx sheet. A field starting
  * with `=` is a formula, as spreadsheet apps treat it, and goes through the same
  * A1 → id rewrite as an xlsx formula; its own text is the fallback value.
+ *
+ * Rows, columns and sheets get ids that say where they are — `r12`, `c3`, the
+ * sheet's name (`sheetIdsFromNames`) — so a cell key reads `r12:c3`. Only an
+ * import can number its lines: it is one peer writing a document nobody else
+ * has yet. A line added later takes a random id (`shortId`), as two peers
+ * adding "row 13" at once must not mint the same one. Everything else minted
+ * here (a format range, a rule) is random too: nothing refers to those ids.
  */
 export async function importXlsxFile(
   file: File,
@@ -152,9 +196,10 @@ export async function importXlsxFile(
     rows2d: any[][]; ws: any;
   }[] = [];
 
-  for (const ws of wb.worksheets) {
+  const sheetIds = sheetIdsFromNames(wb.worksheets.map(ws => csvSheetName ?? ws.name));
+  for (const [wsIndex, ws] of wb.worksheets.entries()) {
     const sheetName = csvSheetName ?? ws.name;
-    const sheetId = sid();
+    const sheetId = sheetIds[wsIndex];
     sheetNameToId.set(sheetName, sheetId);
 
     // Build 2D row data from ExcelJS
@@ -184,7 +229,7 @@ export async function importXlsxFile(
     const columns: Record<string, { index: number; width?: number; hidden?: boolean }> = {};
     const colIds: string[] = [];
     for (let c = 0; c < colCount; c++) {
-      const cid = sid();
+      const cid = `c${c + 1}`;
       colIds.push(cid);
       const col: { index: number; width?: number; hidden?: boolean } = { index: c + 1 };
       const wsCol = ws.getColumn(c + 1);
@@ -197,7 +242,7 @@ export async function importXlsxFile(
     const rowsMap: Record<string, { index: number; hidden?: boolean }> = {};
     const rowIds: string[] = [];
     for (let r = 0; r < rowCount; r++) {
-      const rid = sid();
+      const rid = `r${r + 1}`;
       rowIds.push(rid);
       const row: { index: number; hidden?: boolean } = { index: r + 1 };
       const wsRow = ws.getRow(r + 1);
@@ -217,7 +262,7 @@ export async function importXlsxFile(
     const sheetHidden = ws.state === 'hidden' || ws.state === 'veryHidden';
     const onMissingRow = (idx: number) => {
       while (rowIds.length <= idx) {
-        const rid = sid();
+        const rid = `r${rowIds.length + 1}`;
         rowsMap[rid] = { index: rowIds.length + 1 };
         rowIds.push(rid);
       }
@@ -225,7 +270,7 @@ export async function importXlsxFile(
     };
     const onMissingCol = (idx: number) => {
       while (colIds.length <= idx) {
-        const cid = sid();
+        const cid = `c${colIds.length + 1}`;
         columns[cid] = { index: colIds.length + 1 };
         colIds.push(cid);
       }

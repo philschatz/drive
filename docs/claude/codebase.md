@@ -24,6 +24,12 @@ Each top-level directory under `src/` is one program or one runtime, and the bou
 
 **Importing files.** A plugin may declare `importers` (`DocImporter` in `doc-plugins/types.ts`): file formats that become a new document of its type — Calendar `.ics`, DataGrid `.xlsx`/`.csv`, Sentences `.md`. Home lists them with the one importer no type owns, whole-document `.json`, in `home/importers.ts` (`allImporters()`), and that list is its Create-sheet rows, its file picker and the formats it takes when files are dropped anywhere on the page (`common/use-file-drop.ts`; dropped folders are walked). So a new importer needs no change to Home. A file goes to the importer claiming its extension, else its MIME type; `doc-plugins.test.tsx` fails if two claim the same extension. plugin.tsx is in the main chunk, so an importer loads its parser with a dynamic `import()`.
 
+**DataGrid ids.** Lines and sheets made in the app get random ids (`shortId()`). The xlsx/csv importer mints ids that can be read: rows `r1`…, columns `c1`… by position, so `r12:c3` is C12, and a sheet's id from its name (`sheetIdsFromNames` in `import-xlsx.ts`: `joint_transactions`, at most 31 characters, which is why sheet ids have their own pattern, `DATAGRID_SHEET_ID_RE`).
+
+- A line id is unique within its sheet, not within the document: every imported sheet has an `r1`. Never look up a reference's row or column id without the sheet it names. `resolveRef` (`formula-serialize.ts`) answers `#REF!` for a named sheet it has no lines for and does not try the current sheet's, and `rewriteFormulaForDeletion` leaves references to other sheets alone. While all ids were random, a lookup on the wrong sheet failed by itself; now it finds a cell.
+- Only an import may number its lines: it is one peer writing a document nobody else has yet. Anything added later takes a random id, or two peers adding "row 13" at once would mint the same key.
+- The number is the position at import. Rows are inserted, deleted and sorted afterwards, so never read a position out of an id: order is the `index` field.
+
 ### Two TypeScript Projects
 
 - **`tsconfig.json`** — Node side (`src/relay/`, `src/bitrot-caldav/`, `src/cli/`), CommonJS, compiles to `dist/`

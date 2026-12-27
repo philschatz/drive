@@ -49,6 +49,29 @@ describe('DataGrid document validation', () => {
     expect(hasPath(validateDocument(doc), ['sheets', 'bad sheet'])).toBe(true);
   });
 
+  // An imported sheet's id is its name, sanitized (`sheetIdsFromNames` in the
+  // xlsx importer): longer than a line id, with `_` between words.
+  it('accepts a sheet id made from a sheet name, and nothing looser', () => {
+    const withSheet = (id: string) => ({
+      '@type': 'DataGrid', name: 'x',
+      sheets: { [id]: { '@type': 'Sheet', name: 'S', index: 1, columns: {}, rows: {}, cells: {} } },
+    });
+    for (const id of ['joint_transactions', 'monthly_summary_2024', '2024', 'k3j9x2ab', 'a'.repeat(31)]) {
+      expect(validateDocument(withSheet(id))).toEqual([]);
+    }
+    for (const id of ['__proto__', 'Joint', 'a_', '_a', 'a__b', 'a-b', 'a'.repeat(32)]) {
+      expect(hasPath(validateDocument(withSheet(id)), ['sheets', id])).toBe(true);
+    }
+  });
+
+  it('keeps `_` and the longer length out of row and column ids', () => {
+    const underscore = grid({ columns: { c_1: { index: 1 } }, rows: { r_1: { index: 1 } }, cells: {} });
+    expect(hasPath(validateDocument(underscore), ['sheets', 's1', 'columns', 'c_1'])).toBe(true);
+    expect(hasPath(validateDocument(underscore), ['sheets', 's1', 'rows', 'r_1'])).toBe(true);
+    const long = grid({ columns: { c1: { index: 1 } }, rows: { ['r' + '1'.repeat(12)]: { index: 1 } }, cells: {} });
+    expect(hasPath(validateDocument(long), ['sheets', 's1', 'rows', 'r' + '1'.repeat(12)])).toBe(true);
+  });
+
   it('accepts a datagrid with cells', () => {
     const doc = grid({
       columns: { c1: { index: 1 }, c2: { index: 2 } },
@@ -382,6 +405,12 @@ describe('DataGrid dropdowns (dataValidations)', () => {
   it('accepts a dropdown whose choices are on its own sheet', () => {
     const own = { sheetId: 's1', rangeRowStart: 'r1', rangeRowEnd: 'r2', rangeColStart: 'c1', rangeColEnd: 'c1' };
     expect(validateDocument(withDropdown({ index: 1, ranges, source: own }))).toEqual([]);
+  });
+
+  it('accepts a source on a sheet whose id is made from its name', () => {
+    const doc = withDropdown({ index: 1, ranges, source: { ...source, sheetId: 'joint_transactions' } });
+    const { s2, ...rest } = doc.sheets;
+    expect(validateDocument({ ...doc, sheets: { ...rest, joint_transactions: s2 } })).toEqual([]);
   });
 
   it('requires a source', () => {
