@@ -2,6 +2,14 @@ import {
   useGridCommands, commitReorder, commitAutofill,
   type GridCommandState, type GridCommandContext,
 } from './commands';
+import * as clipboard from './clipboard';
+
+// This file runs in node, where there is no DOMParser: the one test that pastes
+// HTML supplies what the parser would have returned. Everything else is real.
+jest.mock('./clipboard', () => {
+  const actual = jest.requireActual('./clipboard');
+  return { ...actual, parseHtmlClipboardCells: jest.fn(actual.parseHtmlClipboardCells) };
+});
 
 // ============================================================
 // Test harness
@@ -361,6 +369,90 @@ describe('commitAutofill with a hidden row in the fill span', () => {
     expect(doc.sheets.s1.cells['r2:c0']).toEqual({ value: '5' });
     expect(doc.sheets.s1.cells['r3:c0']).toEqual({ value: '5' });
     expect(doc.sheets.s1.cells['r1:c0']).toBeUndefined();
+  });
+});
+
+// ── Whole columns, whole rows and open-ended ranges through fill and paste ────
+
+// Fill and paste carry a formula as R1C1 text. There a whole column is `C1`,
+// which is also the A1 cell C1: `=SUM($A:$A)` filled down became `=SUM(C1:C1)`,
+// and `=SUM(A:A)` (`C[-2]:C[-2]`) could not be read back at all.
+describe('fill and paste keep whole columns, whole rows and open-ended ranges', () => {
+  const grid = (cells: Record<string, string>, extra: Partial<Parameters<typeof makeHarness>[0]> = {}) => makeHarness({
+    rows: [{ id: 'r0', index: 1 }, { id: 'r1', index: 2 }, { id: 'r2', index: 3 }, { id: 'r3', index: 4 }],
+    cols: [{ id: 'c0', index: 1 }, { id: 'c1', index: 2 }, { id: 'c2', index: 3 }],
+    cells,
+    ...extra,
+  });
+
+  it('fill down keeps $A:$A and moves the cell beside it', () => {
+    // C1: =SUM($A:$A)+B1
+    const { doc, ctx } = grid({ 'r0:c2': '=SUM({C{c0}}:{C{c0}})+{R[r0]C[c1]}' });
+    commitAutofill(ctx, { minCol: 2, maxCol: 2, minRow: 0, maxRow: 0 }, { minCol: 2, maxCol: 2, minRow: 1, maxRow: 2 });
+    expect(doc.sheets.s1.cells['r1:c2']).toEqual({ value: '=SUM({C{c0}}:{C{c0}})+{R[r1]C[c1]}' });
+    expect(doc.sheets.s1.cells['r2:c2']).toEqual({ value: '=SUM({C{c0}}:{C{c0}})+{R[r2]C[c1]}' });
+  });
+
+  it('fill down moves the start of A2:A and leaves it open-ended', () => {
+    // C1: =SUM(A2:A)
+    const { doc, ctx } = grid({ 'r0:c2': '=SUM({R[r1]C[c0]}:{C[c0]})' });
+    commitAutofill(ctx, { minCol: 2, maxCol: 2, minRow: 0, maxRow: 0 }, { minCol: 2, maxCol: 2, minRow: 1, maxRow: 1 });
+    expect(doc.sheets.s1.cells['r1:c2']).toEqual({ value: '=SUM({R[r2]C[c0]}:{C[c0]})' });
+  });
+
+  it('fill right moves a relative A:A to the next column', () => {
+    // B1: =SUM(A:A)
+    const { doc, ctx } = grid({ 'r0:c1': '=SUM({C[c0]}:{C[c0]})' });
+    commitAutofill(ctx, { minCol: 1, maxCol: 1, minRow: 0, maxRow: 0 }, { minCol: 2, maxCol: 2, minRow: 0, maxRow: 0 });
+    expect(doc.sheets.s1.cells['r0:c2']).toEqual({ value: '=SUM({C[c1]}:{C[c1]})' });
+  });
+
+  it('fill down keeps a whole row where it is when it is absolute', () => {
+    // C2: =SUM($1:$1)
+    const { doc, ctx } = grid({ 'r1:c2': '=SUM({R{r0}}:{R{r0}})' });
+    commitAutofill(ctx, { minCol: 2, maxCol: 2, minRow: 1, maxRow: 1 }, { minCol: 2, maxCol: 2, minRow: 2, maxRow: 3 });
+    expect(doc.sheets.s1.cells['r3:c2']).toEqual({ value: '=SUM({R{r0}}:{R{r0}})' });
+  });
+
+  it('copy then paste inside the grid: the clipboard holds R1C1', () => {
+    // Copied from C1: =SUM($A:$A)+B1 and =SUM(A:A), as buildClipboardData writes them.
+    const { doc, state, ctx } = grid({}, {
+      selectedCell: [2, 2], // C3
+      clipboard: {
+        values: [['=SUM(C1:C1)+RC[-1]'], ['=SUM(C[-2]:C[-2])']],
+        formats: [[undefined], [undefined]],
+        mode: 'copy',
+        range: { minRow: 0, maxRow: 1, minCol: 2, maxCol: 2 },
+      },
+    });
+    runCommand('paste', state, ctx);
+    expect(doc.sheets.s1.cells['r2:c2']).toEqual({ value: '=SUM({C{c0}}:{C{c0}})+{R[r2]C[c1]}' });
+    expect(doc.sheets.s1.cells['r3:c2']).toEqual({ value: '=SUM({C[c0]}:{C[c0]})' });
+  });
+
+  it('pasted HTML: a cell carrying data-sheets-formula is R1C1, a cell that only shows text is A1', () => {
+    (clipboard.parseHtmlClipboardCells as jest.Mock).mockReturnValueOnce({
+      rows: [['=SUM(C1:C1)', '=C1']],
+      r1c1: [[true, false]],
+    });
+    const { doc, state, ctx } = grid({}, {
+      selectedCell: [0, 3], // A4
+      clipboard: null,
+      pasteEvent: { clipboardData: { getData: (type: string) => (type === 'text/html' ? '<table>…</table>' : '') } },
+    });
+    runCommand('paste', state, ctx);
+    expect(doc.sheets.s1.cells['r3:c0']).toEqual({ value: '=SUM({C{c0}}:{C{c0}})' });
+    expect(doc.sheets.s1.cells['r3:c1']).toEqual({ value: '={R[r0]C[c2]}' });
+  });
+
+  it('pasted plain text is read as A1', () => {
+    const { doc, state, ctx } = grid({}, {
+      selectedCell: [0, 3],
+      clipboard: null,
+      pasteEvent: { clipboardData: { getData: (type: string) => (type === 'text/plain' ? '=SUM(C1:C1)' : '') } },
+    });
+    runCommand('paste', state, ctx);
+    expect(doc.sheets.s1.cells['r3:c0']).toEqual({ value: '=SUM({R[r0]C[c2]}:{R[r0]C[c2]})' });
   });
 });
 

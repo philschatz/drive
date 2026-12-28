@@ -3,7 +3,7 @@ import {
   updateFormulasForDeletion, generateAutofillValues, getAutofillSourceValues,
 } from './helpers';
 import {
-  buildClipboardData, writeClipboard, parseHtmlClipboard,
+  buildClipboardData, writeClipboard, parseHtmlClipboardCells,
   getEffectiveRange, type ClipboardEntry, type CellRange,
 } from './clipboard';
 import type { DataGridDocument, DataGridCellFormat } from '../../../../shared/schemas/datagrid';
@@ -260,12 +260,17 @@ function ctxSheet(ctx: GridCommandContext) {
  * Convert raw pasted values into stored cell writes at the destination (VISIBLE
  * indices), appending new rows/cols when the paste extends past the sheet. Cell
  * keys use visible id space; formula refs resolve in full id space.
+ *
+ * `r1c1` says which values are R1C1 formulas: all of them (a copy made in this
+ * grid), none (plain text), or cell by cell (pasted HTML). It decides whether
+ * `C1` is a whole column or the cell C1.
  */
 function planCellWrites(
   ctx: GridCommandContext,
   rows: string[][],
   destCol: number,
   destRow: number,
+  r1c1: boolean | boolean[][] = false,
 ): { cellWrites: Array<[string, string]>; newRowEntries: Array<[string, any]>; newColEntries: Array<[string, any]>; allRowIds: string[]; allColIds: string[] } {
   const sh = ctxSheet(ctx);
   const rowEntries = sortedEntries(sh.rows);
@@ -305,8 +310,10 @@ function planCellWrites(
       const rowId = allRowIds[r];
       const colId = allColIds[c];
       const val = rows[dr][dc];
+      const isR1C1 = typeof r1c1 === 'boolean' ? r1c1 : !!r1c1[dr]?.[dc];
       const stored = val.startsWith('=')
-        ? a1ToInternal(val, refRowIds.indexOf(rowId), refColIds.indexOf(colId), refRowIds, refColIds)
+        ? a1ToInternal(val, refRowIds.indexOf(rowId), refColIds.indexOf(colId), refRowIds, refColIds,
+            undefined, undefined, undefined, undefined, isR1C1 ? 'r1c1' : 'auto')
         : val;
       cellWrites.push([`${rowId}:${colId}`, stored]);
     }
@@ -436,8 +443,9 @@ const clipboardPlugin: GridPlugin = {
           const { values, formats: clipFormats, mode, range: srcRange } = clipboardRef.current;
           const sh = ctxSheet(ctx);
           if (!sh) return;
+          // The clipboard of this grid holds R1C1 (buildClipboardData).
           const { cellWrites, allRowIds, allColIds, newRowEntries, newColEntries } =
-            planCellWrites(ctx, values, destCol, destRow);
+            planCellWrites(ctx, values, destCol, destRow, true);
 
           const cutDeletes: string[] = [];
           if (mode === 'cut') {
@@ -526,12 +534,12 @@ const clipboardPlugin: GridPlugin = {
           setSelectedCell([pasteMaxCol, pasteMaxRow]);
         } else {
           // External paste: try native paste event data first, then async Clipboard API
-          const doPaste = (rows: string[][]) => {
+          const doPaste = (rows: string[][], r1c1?: boolean[][]) => {
 
             const finalRows = rows;
             if (!ctx.sheet) return;
             const { cellWrites, newRowEntries, newColEntries } =
-              planCellWrites(ctx, finalRows, destCol, destRow);
+              planCellWrites(ctx, finalRows, destCol, destRow, r1c1);
             applyCellWrites(mutate, currentSheetId, { newRowEntries, newColEntries, cellWrites });
 
             setClipboardSource(null);
@@ -546,23 +554,25 @@ const clipboardPlugin: GridPlugin = {
           const pe = ctx.pasteEvent;
           if (pe?.clipboardData) {
             let rows: string[][] | null = null;
+            let r1c1: boolean[][] | undefined;
             const html = pe.clipboardData.getData('text/html');
-            if (html) rows = parseHtmlClipboard(html);
+            if (html) ({ rows, r1c1 } = parseHtmlClipboardCells(html) ?? { rows: null, r1c1: undefined });
             if (!rows) {
               const text = pe.clipboardData.getData('text/plain');
               if (text) rows = text.split('\n').map(l => l.split('\t'));
             }
-            if (rows?.length) { doPaste(rows); return; }
+            if (rows?.length) { doPaste(rows, r1c1); return; }
           }
 
           // Fallback: async Clipboard API
           (async () => {
             let rows: string[][] | null = null;
+            let r1c1: boolean[][] | undefined;
             try {
               const items = await navigator.clipboard.read();
               for (const item of items) {
                 if (!rows && item.types.includes('text/html')) {
-                  rows = parseHtmlClipboard(await (await item.getType('text/html')).text());
+                  ({ rows, r1c1 } = parseHtmlClipboardCells(await (await item.getType('text/html')).text()) ?? { rows: null, r1c1: undefined });
                 }
                 if (!rows && item.types.includes('text/plain')) {
                   const text = await (await item.getType('text/plain')).text();
@@ -572,14 +582,14 @@ const clipboardPlugin: GridPlugin = {
             } catch {
               try {
                 const text = await navigator.clipboard.readText();
-                if (text) rows = text.split('\n').map(l => l.split('\t'));
+                if (text) { rows = text.split('\n').map(l => l.split('\t')); r1c1 = undefined; }
               } catch (err) {
                 // Expected when the clipboard-read prompt is refused (or never
                 // shown, as in headless Chromium): the paste just does nothing.
                 log.debug('paste: clipboard read denied', err);
               }
             }
-            if (rows?.length) doPaste(rows);
+            if (rows?.length) doPaste(rows, r1c1);
           })();
         }
       },
@@ -1452,8 +1462,10 @@ export function commitAutofill(
       if (visR >= visRowIds.length || visC >= visColIds.length) return;
       const rowId = visRowIds[visR];
       const colId = visColIds[visC];
+      // A formula here is the R1C1 made above, so `C1` in it is a whole column.
       const stored = val.startsWith('=')
-        ? a1ToInternal(val, fullRowIds.indexOf(rowId), fullColIds.indexOf(colId), fullRowIds, fullColIds, lookupSheetId, lookupSheetRowColIds)
+        ? a1ToInternal(val, fullRowIds.indexOf(rowId), fullColIds.indexOf(colId), fullRowIds, fullColIds,
+            lookupSheetId, lookupSheetRowColIds, undefined, undefined, 'r1c1')
         : val;
       cellWrites.push([`${rowId}:${colId}`, stored]);
     });

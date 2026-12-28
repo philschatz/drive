@@ -122,10 +122,10 @@ describe('a1ToInternal', () => {
     expect(result).toBe('=SUM({R[r0]C[c0]}:{R[r3]C[c0]})');
   });
 
-  it('resolves partial range B2:B (missing end row = last row)', () => {
+  it('keeps B2:B open-ended: the end is the column, not the row that is last today', () => {
     const result = a1ToInternal('=SUM(B2:B)', 0, 0, rowIds, colIds);
-    // 4 rows (r0-r3), B=c1, row 2=r1, last row=r3
-    expect(result).toBe('=SUM({R[r1]C[c1]}:{R[r3]C[c1]})');
+    // B=c1, row 2=r1; the end names no row
+    expect(result).toBe('=SUM({R[r1]C[c1]}:{C[c1]})');
   });
 
   it('resolves partial range B:B4 (missing start row = row 1)', () => {
@@ -134,11 +134,16 @@ describe('a1ToInternal', () => {
     expect(result).toBe('=SUM({R[r0]C[c1]}:{R[r3]C[c1]})');
   });
 
-  it('round-trips partial range B2:B through a1ToInternal → internalToA1', () => {
+  it('round-trips B2:B through a1ToInternal → internalToA1 as typed', () => {
     const internal = a1ToInternal('=SUM(B2:B)', 0, 0, rowIds, colIds);
-    const back = internalToA1(internal, 0, 0, rowIds, colIds);
-    // B2:B resolves to B2:B4 (4 rows)
-    expect(back).toBe('=SUM(B2:B4)');
+    expect(internalToA1(internal, 0, 0, rowIds, colIds)).toBe('=SUM(B2:B)');
+  });
+
+  it('an open-ended range reaches a row added after it was typed', () => {
+    const internal = a1ToInternal('=SUM(B2:B)', 0, 0, rowIds, colIds);
+    // What HyperFormula is given: the last row of the sheet as it is now.
+    expect(internalToA1(internal, 0, 0, rowIds, colIds, undefined, undefined, true)).toBe('=SUM(B2:B$4)');
+    expect(internalToA1(internal, 0, 0, [...rowIds, 'r4'], colIds, undefined, undefined, true)).toBe('=SUM(B2:B$5)');
   });
 
   it('converts cross-sheet references using target sheet row/col IDs', () => {
@@ -828,6 +833,136 @@ describe('HyperFormula array spill', () => {
   });
 });
 
+// A whole column is the whole column, header included: Sheets has no rule that
+// leaves a header row out. SUM and COUNT skip the header because it is text.
+describe('whole columns, whole rows and open-ended ranges in HyperFormula', () => {
+  const HyperFormula = require('hyperformula').default;
+  const { addGoogleSheetsNamedExpressions, hfConfig } = require('./hf-functions');
+
+  const mainRows = ['r1', 'r2', 'r3', 'r4', 'r5', 'r6'];
+  const mainCols = ['c1', 'c2', 'c3', 'c4'];
+  const dataCols = ['y1', 'y2'];
+  const sheetId = (name: string) => (name === 'Data' ? 'data' : undefined);
+  const sheetName = (id: string) => (id === 'data' ? 'Data' : undefined);
+  // A header, then values; `x3:y1` is left blank in some tests.
+  const dataCells = (rows: string[]): Record<string, { value: string }> => ({
+    [`${rows[0]}:y1`]: { value: 'Amount' }, [`${rows[0]}:y2`]: { value: 'Name' },
+    [`${rows[1]}:y1`]: { value: '10' }, [`${rows[1]}:y2`]: { value: 'a' },
+    [`${rows[2]}:y1`]: { value: '20' }, [`${rows[2]}:y2`]: { value: 'b' },
+    [`${rows[3]}:y1`]: { value: '30' }, [`${rows[3]}:y2`]: { value: 'c' },
+  });
+
+  /** Type `formulas` (cell key → A1 text) into Main, build both sheets as the worker does, and read Main back. */
+  function evaluate(
+    formulas: Record<string, string>,
+    opts: { dataRows?: string[]; data?: Record<string, { value: string }>; main?: Record<string, { value: string }> } = {},
+  ) {
+    const dataRows = opts.dataRows ?? ['x1', 'x2', 'x3', 'x4'];
+    const lines = (id: string) => (id === 'data' ? { rowIds: dataRows, colIds: dataCols } : undefined);
+    const cells: Record<string, { value: string }> = { ...(opts.main ?? {}) };
+    for (const [key, a1] of Object.entries(formulas)) {
+      const [rowId, colId] = key.split(':');
+      cells[key] = { value: a1ToInternal(a1, mainRows.indexOf(rowId), mainCols.indexOf(colId), mainRows, mainCols, sheetId, lines) };
+    }
+    const hf = HyperFormula.buildFromSheets({
+      Main: buildSheetData(cells, mainRows, mainCols, sheetName, lines),
+      Data: buildSheetData(opts.data ?? dataCells(dataRows), dataRows, dataCols, sheetName, lines),
+    }, hfConfig);
+    addGoogleSheetsNamedExpressions(hf);
+    const read = (key: string) => {
+      const [rowId, colId] = key.split(':');
+      const v = hf.getCellValue({ sheet: 0, row: mainRows.indexOf(rowId), col: mainCols.indexOf(colId) });
+      return v && typeof v === 'object' ? (v as any).value : v;
+    };
+    return { read, stored: cells, destroy: () => hf.destroy() };
+  }
+
+  it('SUM over a whole column on another sheet adds every row and skips the text header', () => {
+    const { read, destroy } = evaluate({ 'r2:c4': '=SUM(Data!A:A)' });
+    expect(read('r2:c4')).toBe(60);
+    destroy();
+  });
+
+  it('COUNT skips the header and COUNTA counts it, as in Sheets', () => {
+    const { read, destroy } = evaluate({ 'r2:c4': '=COUNT(Data!A:A)', 'r3:c4': '=COUNTA(Data!A:A)', 'r4:c4': '=COUNTA(Data!$A:$B)' });
+    expect(read('r2:c4')).toBe(3);
+    expect(read('r3:c4')).toBe(4);
+    expect(read('r4:c4')).toBe(8);
+    destroy();
+  });
+
+  it('SUM over a whole column of its own sheet', () => {
+    const main = { 'r1:c2': { value: 'Qty' }, 'r2:c2': { value: '1' }, 'r3:c2': { value: '2' }, 'r6:c2': { value: '4' } };
+    const { read, destroy } = evaluate({ 'r2:c4': '=SUM(B:B)' }, { main });
+    expect(read('r2:c4')).toBe(7);
+    destroy();
+  });
+
+  it('SUM over a whole row', () => {
+    const main = { 'r1:c1': { value: '1' }, 'r1:c2': { value: '2' }, 'r1:c3': { value: '4' } };
+    const { read, destroy } = evaluate({ 'r2:c4': '=SUM($1:$1)' }, { main });
+    expect(read('r2:c4')).toBe(7);
+    destroy();
+  });
+
+  it('an open-ended range starts below the header and takes in a row added later', () => {
+    const before = evaluate({ 'r2:c4': '=COUNTA(Data!A2:A)' });
+    expect(before.read('r2:c4')).toBe(3);
+    const stored = before.stored['r2:c4'].value;
+    before.destroy();
+
+    // The same stored formula, after a row is added at the bottom of Data.
+    const dataRows = ['x1', 'x2', 'x3', 'x4', 'x5'];
+    const lines = (id: string) => (id === 'data' ? { rowIds: dataRows, colIds: dataCols } : undefined);
+    const hf = HyperFormula.buildFromSheets({
+      Main: buildSheetData({ 'r2:c4': { value: stored } }, mainRows, mainCols, sheetName, lines),
+      Data: buildSheetData({ ...dataCells(dataRows), 'x5:y1': { value: '40' } }, dataRows, dataCols, sheetName, lines),
+    }, hfConfig);
+    addGoogleSheetsNamedExpressions(hf);
+    expect(hf.getCellValue({ sheet: 0, row: 1, col: 3 })).toBe(4);
+    hf.destroy();
+  });
+
+  describe('a formula that is only a range spills it', () => {
+    it('a whole column: the header first, then every row', () => {
+      const { read, destroy } = evaluate({ 'r1:c4': '=Data!A:A' });
+      expect(['r1:c4', 'r2:c4', 'r3:c4', 'r4:c4', 'r5:c4'].map(read)).toEqual(['Amount', 10, 20, 30, null]);
+      destroy();
+    });
+
+    it('a bounded range', () => {
+      const { read, destroy } = evaluate({ 'r1:c3': '=Data!A2:B3' });
+      expect(['r1:c3', 'r1:c4', 'r2:c3', 'r2:c4'].map(read)).toEqual([10, 'a', 20, 'b']);
+      destroy();
+    });
+
+    it('a blank cell in the source stays blank', () => {
+      const data = dataCells(['x1', 'x2', 'x3', 'x4']);
+      delete data['x3:y1'];
+      const { read, destroy } = evaluate({ 'r1:c4': '=Data!A:A' }, { data });
+      expect(['r1:c4', 'r2:c4', 'r3:c4', 'r4:c4'].map(read)).toEqual(['Amount', 10, null, 30]);
+      destroy();
+    });
+
+    it('a typed value in the way is an error, not overwritten', () => {
+      const { read, destroy } = evaluate({ 'r1:c4': '=Data!A:A' }, { main: { 'r3:c4': { value: 'mine' } } });
+      expect(read('r1:c4')).toBe('#SPILL!');
+      expect(read('r3:c4')).toBe('mine');
+      destroy();
+    });
+
+    it('a range inside a function is not wrapped', () => {
+      const lines = (id: string) => (id === 'data' ? { rowIds: ['x1', 'x2'], colIds: dataCols } : undefined);
+      const stored = a1ToInternal('=SUM(Data!A:A)', 0, 0, mainRows, mainCols, sheetId, lines);
+      expect(internalToA1(stored, 0, 0, mainRows, mainCols, sheetName, lines, true)).toBe('=SUM(Data!A$1:A$2)');
+      const bare = a1ToInternal('=Data!A:A', 0, 0, mainRows, mainCols, sheetId, lines);
+      expect(internalToA1(bare, 0, 0, mainRows, mainCols, sheetName, lines, true)).toBe('={Data!A$1:A$2}');
+      // Shown to the user as typed.
+      expect(internalToA1(bare, 0, 0, mainRows, mainCols, sheetName, lines)).toBe('=Data!A:A');
+    });
+  });
+});
+
 describe('shortId', () => {
   it('returns a string of reasonable length', () => {
     const id = shortId();
@@ -1064,6 +1199,39 @@ describe('internalToR1C1', () => {
     // Re-parse at (2,2): target = 2+(-1)=1, 2+(-1)=1 → r1, c1
     const canonical = a1ToInternal(r1c1, 2, 2, rowIds, colIds);
     expect(canonical).toBe('={R[r1]C[c1]}');
+  });
+
+  // What fill and paste do: the formula leaves its cell as R1C1 text and is read
+  // back at another cell. Here it moves from C1 to D2, one row down and one
+  // column right, so a relative part moves with it and an absolute part stays.
+  describe('whole columns, whole rows and open-ended ranges moved from C1 to D2', () => {
+    const dataRows = ['x0', 'x1', 'x2', 'x3'];
+    const dataCols = ['y0', 'y1', 'y2'];
+    const sheetName = (id: string) => (id === 'data' ? 'Data' : id === 'my' ? 'My Data' : undefined);
+    const sheetId = (name: string) => (name === 'Data' ? 'data' : name === 'My Data' ? 'my' : undefined);
+    const sheetLines = (id: string) => (id === 'data' || id === 'my' ? { rowIds: dataRows, colIds: dataCols } : undefined);
+
+    it.each([
+      ['a whole column, relative', '=SUM({C[c0]}:{C[c0]})', '=SUM(C[-2]:C[-2])', '=SUM({C[c1]}:{C[c1]})'],
+      ['a whole column, absolute', '=SUM({C{c0}}:{C{c0}})', '=SUM(C1:C1)', '=SUM({C{c0}}:{C{c0}})'],
+      ['several whole columns', '=SUM({C{c0}}:{C[c1]})', '=SUM(C1:C[-1])', '=SUM({C{c0}}:{C[c2]})'],
+      ['an open-ended range, relative', '=SUM({R[r1]C[c0]}:{C[c0]})', '=SUM(R[1]C[-2]:C[-2])', '=SUM({R[r2]C[c1]}:{C[c1]})'],
+      ['an open-ended range, absolute', '=SUM({R{r1}C{c0}}:{C{c0}})', '=SUM(R2C1:C1)', '=SUM({R{r1}C{c0}}:{C{c0}})'],
+      ['a whole row, absolute', '=SUM({R{r0}}:{R{r0}})', '=SUM(R1:R1)', '=SUM({R{r0}}:{R{r0}})'],
+      ['a whole row, relative', '=SUM({R[r1]}:{R[r1]})', '=SUM(R[1]:R[1])', '=SUM({R[r2]}:{R[r2]})'],
+      ['a whole column on another sheet', '=SUM({C{y0}S{data}}:{C{y0}S{data}})', '=SUM(Data!C1:C1)', '=SUM({C{y0}S{data}}:{C{y0}S{data}})'],
+      ['a whole column on a sheet with a quoted name', '=SUM({C{y0}S{my}}:{C{y0}S{my}})', "=SUM('My Data'!C1:C1)", '=SUM({C{y0}S{my}}:{C{y0}S{my}})'],
+      ['an open-ended range on another sheet', '=SUM({R[x1]C[y0]S{data}}:{C[y0]S{data}})', '=SUM(Data!R[1]C[-2]:C[-2])', '=SUM({R[x2]C[y1]S{data}}:{C[y1]S{data}})'],
+      ['mixed with a cell', '=SUMIF({C{c0}}:{C{c0}},{R[r0]C[c1]},{C{c1}}:{C{c1}})', '=SUMIF(C1:C1,RC[-1],C2:C2)', '=SUMIF({C{c0}}:{C{c0}},{R[r1]C[c2]},{C{c1}}:{C{c1}})'],
+    ])('%s', (_label, stored, asR1C1, moved) => {
+      const r1c1 = internalToR1C1(stored, 0, 2, rowIds, colIds, sheetName, sheetLines);
+      expect(r1c1).toBe(asR1C1);
+      expect(a1ToInternal(r1c1, 1, 3, rowIds, colIds, sheetId, sheetLines, undefined, undefined, 'r1c1')).toBe(moved);
+    });
+
+    it('typed text is still read as A1: C1:C1 is the cell C1', () => {
+      expect(a1ToInternal('=SUM(C1:C1)', 1, 3, rowIds, colIds)).toBe('=SUM({R[r0]C[c2]}:{R[r0]C[c2]})');
+    });
   });
 });
 

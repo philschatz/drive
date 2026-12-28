@@ -30,6 +30,12 @@ Each top-level directory under `src/` is one program or one runtime, and the bou
 - Only an import may number its lines: it is one peer writing a document nobody else has yet. Anything added later takes a random id, or two peers adding "row 13" at once would mint the same key.
 - The number is the position at import. Rows are inserted, deleted and sorted afterwards, so never read a position out of an id: order is the `index` field.
 
+**DataGrid whole columns, whole rows and open-ended ranges.** A range may leave out a line: `B:B` is stored `{C}:{C}`, `1:1` is `{R}:{R}`, and `B2:B` is `{RC}:{C}`. They follow Google Sheets, which has no header rule: `A:A` is the whole column, row 1 included, and `SUM` leaves a header out only because it is text. Skipping a header is `A2:A`. Decided with Phil: do not make `A:A` skip frozen rows, or formulas imported from Sheets that count or look up positions would give other answers.
+
+- None of the three stores the sheet's last row. `serializeA1` fills it in each time the formula goes to HyperFormula, by which end of the range it is rendering (`B:B` → `B$1:B$5`), so a row added later is included. A typed `B2:B` used to be stored as `B2:B5`; formulas stored that way stay pinned.
+- R1C1 text cannot be told from A1: a whole column is `C1`, a whole row `R1`. Fill, paste and the clipboard carry formulas as R1C1, so a caller holding R1C1 passes `notation: 'r1c1'` to `a1ToInternal`. Read as A1, `=SUM($A:$A)` filled down became `=SUM(C1:C1)`. Typed text and plain-text paste stay `'auto'`; pasted HTML is decided cell by cell (`parseHtmlClipboardCells`: only `data-sheets-formula` is R1C1).
+- A formula that is only a range (`=Data!A:A`) goes to HyperFormula as an array, `={Data!A$1:A$5}` (`internalToA1`). HyperFormula answers `#VALUE!` to a bare range and to `ARRAYFORMULA` of one, and spills the array. A spill longer than the sheet is cut at its last row, where Sheets would add rows.
+
 **DataGrid charts.** A sheet may hold `charts` (`DataGridChart` in `schemas/datagrid.ts`). The only type is `stackedBar`, drawn as horizontal bars by `StackedBarChart.tsx`.
 
 - A chart is never drawn over the grid. Its anchor cell shows an icon, and a plain click or tap on that cell opens `ChartPanel`. This was decided with Phil: do not add floating charts, or dragging to move or resize one.

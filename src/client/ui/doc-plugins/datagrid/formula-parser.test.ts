@@ -695,20 +695,21 @@ describe('parseFormula', () => {
     });
   });
 
-  describe('partial ranges (missing row number)', () => {
-    it('resolves B2:B to B2:B{lastRow} (missing end row = last row)', () => {
-      const ast = parseFormula('=SUM(B2:B)', 0, 0, lookupRow, lookupCol, undefined, undefined, 4);
+  describe('open-ended and partial ranges', () => {
+    it('keeps B2:B open-ended: it ends at the column, not at the row that is last today', () => {
+      const ast = parseFormula('=SUM(B2:B)', 0, 0, lookupRow, lookupCol);
       const fn = ast.body as any;
       expect(fn.type).toBe('function');
       expect(fn.args[0]).toMatchObject({
         type: 'range',
-        from: { type: 'cellRef', row: { id: 'r1' }, col: { id: 'c1' } },
-        to: { type: 'cellRef', row: { id: 'r3' }, col: { id: 'c1' } },
+        from: { type: 'cellRef', row: { id: 'r1', relative: true }, col: { id: 'c1', relative: true } },
+        to: { type: 'cellRef', row: { id: '*' }, col: { id: 'c1', relative: true } },
       });
+      expect(serialize(ast)).toBe('=SUM({R[r1]C[c1]}:{C[c1]})');
     });
 
     it('resolves B:B4 to B1:B4 (missing start row = row 1)', () => {
-      const ast = parseFormula('=SUM(B:B4)', 0, 0, lookupRow, lookupCol, undefined, undefined, 4);
+      const ast = parseFormula('=SUM(B:B4)', 0, 0, lookupRow, lookupCol);
       const fn = ast.body as any;
       expect(fn.type).toBe('function');
       expect(fn.args[0]).toMatchObject({
@@ -718,67 +719,115 @@ describe('parseFormula', () => {
       });
     });
 
-    it('resolves $B2:$B with absolute column', () => {
-      const ast = parseFormula('=SUM($B2:$B)', 0, 0, lookupRow, lookupCol, undefined, undefined, 4);
+    it('keeps $B2:$B open-ended with an absolute column', () => {
+      const ast = parseFormula('=SUM($B2:$B)', 0, 0, lookupRow, lookupCol);
       const fn = ast.body as any;
       expect(fn.args[0]).toMatchObject({
         type: 'range',
         from: { type: 'cellRef', row: { id: 'r1' }, col: { id: 'c1', relative: false } },
-        to: { type: 'cellRef', row: { id: 'r3' }, col: { id: 'c1', relative: false } },
+        to: { type: 'cellRef', row: { id: '*' }, col: { id: 'c1', relative: false } },
       });
     });
 
-    it('resolves quoted cross-sheet partial range: Sheet!B2:B', () => {
-      const sheetIds = ['sr0', 'sr1', 'sr2', 'sr3'];
-      const sheetCols = ['sc0', 'sc1', 'sc2', 'sc3'];
-      const sheetIdLookup = (name: string) => name === 'Sheet1' ? 's1' : undefined;
-      const sheetRowColLookup = (id: string) =>
-        id === 's1' ? { rowId: (i: number) => sheetIds[i] ?? `?row${i}`, colId: (i: number) => sheetCols[i] ?? `?col${i}`, totalRows: 4 } : undefined;
-      const ast = parseFormula(
-        "=SUM('Sheet1'!B2:B)", 0, 0, lookupRow, lookupCol,
-        sheetIdLookup, sheetRowColLookup, 4,
-      );
-      const fn = ast.body as any;
-      expect(fn.type).toBe('function');
-      const range = fn.args[0];
-      expect(range.type).toBe('range');
-      expect(range.from.sheet).toMatchObject({ id: 's1' });
-      expect(range.from.row.id).toBe('sr1');
-      expect(range.to.row.id).toBe('sr3');
-    });
-
-    it('resolves quoted cross-sheet partial range: Sheet!B:B5', () => {
+    describe('on another sheet', () => {
       const sheetIds = ['sr0', 'sr1', 'sr2', 'sr3', 'sr4'];
       const sheetCols = ['sc0', 'sc1', 'sc2', 'sc3'];
-      const sheetIdLookup = (name: string) => name === 'Sheet1' ? 's1' : undefined;
+      const sheetIdLookup = (name: string) => (name === 'Sheet1' || name === 'Sheet 1') ? 's1' : undefined;
       const sheetRowColLookup = (id: string) =>
-        id === 's1' ? { rowId: (i: number) => sheetIds[i] ?? `?row${i}`, colId: (i: number) => sheetCols[i] ?? `?col${i}`, totalRows: 5 } : undefined;
-      const ast = parseFormula(
-        "=SUM('Sheet1'!B:B5)", 0, 0, lookupRow, lookupCol,
-        sheetIdLookup, sheetRowColLookup, 4,
-      );
-      const fn = ast.body as any;
-      expect(fn.type).toBe('function');
-      const range = fn.args[0];
-      expect(range.type).toBe('range');
-      expect(range.from.sheet).toMatchObject({ id: 's1' });
-      expect(range.from.row.id).toBe('sr0');
-      expect(range.to.row.id).toBe('sr4');
-    });
+        id === 's1' ? { rowId: (i: number) => sheetIds[i] ?? `?row${i}`, colId: (i: number) => sheetCols[i] ?? `?col${i}` } : undefined;
 
-    it('throws when partial range used without totalRows', () => {
-      // Without totalRows, B after : cannot be resolved and the bare letter causes a parse error
-      expect(() => parseFormula('=SUM(B2:B)', 0, 0, lookupRow, lookupCol)).toThrow();
-    });
-
-    it('resolves A1:A with totalRows=1 (single row sheet)', () => {
-      const ast = parseFormula('=SUM(A1:A)', 0, 0, lookupRow, lookupCol, undefined, undefined, 1);
-      const fn = ast.body as any;
-      expect(fn.args[0]).toMatchObject({
-        type: 'range',
-        from: { type: 'cellRef', row: { id: 'r0' }, col: { id: 'c0' } },
-        to: { type: 'cellRef', row: { id: 'r0' }, col: { id: 'c0' } },
+      it.each([
+        ["=SUM('Sheet 1'!B2:B)", '=SUM({R[sr1]C[sc1]S{s1}}:{C[sc1]S{s1}})'],
+        ['=SUM(Sheet1!B2:B)', '=SUM({R[sr1]C[sc1]S{s1}}:{C[sc1]S{s1}})'],
+        ["=SUM('Sheet 1'!$A$2:$A)", '=SUM({R{sr1}C{sc0}S{s1}}:{C{sc0}S{s1}})'],
+      ])('keeps %s open-ended', (typed, stored) => {
+        const ast = parseFormula(typed, 0, 0, lookupRow, lookupCol, sheetIdLookup, sheetRowColLookup);
+        expect(serialize(ast)).toBe(stored);
       });
+
+      it('resolves quoted cross-sheet partial range: Sheet!B:B5', () => {
+        const ast = parseFormula("=SUM('Sheet1'!B:B5)", 0, 0, lookupRow, lookupCol, sheetIdLookup, sheetRowColLookup);
+        const fn = ast.body as any;
+        expect(fn.type).toBe('function');
+        const range = fn.args[0];
+        expect(range.type).toBe('range');
+        expect(range.from.sheet).toMatchObject({ id: 's1' });
+        expect(range.from.row.id).toBe('sr0');
+        expect(range.to.row.id).toBe('sr4');
+      });
+    });
+
+    it('keeps A1:A open-ended on a single-row sheet', () => {
+      const ast = parseFormula('=SUM(A1:A)', 0, 0, (i) => ['r0'][i] ?? `?row${i}`, lookupCol);
+      expect(serialize(ast)).toBe('=SUM({R[r0]C[c0]}:{C[c0]})');
+    });
+  });
+
+  // Fill and paste carry a formula as R1C1 text. A whole column there is `C1` or
+  // `C[-2]`, a whole row `R1` or `R[1]`: the absolute forms are also A1 cells, so
+  // they are read as R1C1 only when the caller says the text is R1C1.
+  describe('whole columns and rows in R1C1', () => {
+    it('reads the relative forms in any notation', () => {
+      // At D2 (row 1, col 3): C[-2] is column B, R[1] is row 3.
+      expect(serialize(parseFormula('=SUM(C[-2]:C[-2])', 1, 3, lookupRow, lookupCol))).toBe('=SUM({C[c1]}:{C[c1]})');
+      expect(serialize(parseFormula('=SUM(R[1]:R[1])', 1, 3, lookupRow, lookupCol))).toBe('=SUM({R[r2]}:{R[r2]})');
+      expect(serialize(parseFormula('=SUM(R[1]C[-2]:C[-2])', 1, 3, lookupRow, lookupCol))).toBe('=SUM({R[r2]C[c1]}:{C[c1]})');
+    });
+
+    it('reads an R1C1 cell followed by an absolute column as an open-ended range in any notation', () => {
+      // `R2C1` can only be R1C1, so the `C1` after its colon is a column too.
+      expect(serialize(parseFormula('=SUM(R2C1:C1)', 0, 0, lookupRow, lookupCol))).toBe('=SUM({R{r1}C{c0}}:{C{c0}})');
+    });
+
+    it('reads C1:C1 and R1:R1 as A1 cells unless told the text is R1C1', () => {
+      expect(serialize(parseFormula('=SUM(C1:C1)', 0, 0, lookupRow, lookupCol))).toBe('=SUM({R[r0]C[c2]}:{R[r0]C[c2]})');
+      expect(serialize(parseFormula('=SUM(C1:C1)', 0, 0, lookupRow, lookupCol, undefined, undefined, 'r1c1'))).toBe('=SUM({C{c0}}:{C{c0}})');
+      expect(serialize(parseFormula('=SUM(C1:C3)', 0, 0, lookupRow, lookupCol, undefined, undefined, 'r1c1'))).toBe('=SUM({C{c0}}:{C{c2}})');
+      expect(serialize(parseFormula('=SUM(R1:R1)', 0, 0, lookupRow, lookupCol, undefined, undefined, 'r1c1'))).toBe('=SUM({R{r0}}:{R{r0}})');
+    });
+
+    it('reads a lone C1 as the whole column when told the text is R1C1', () => {
+      expect(serialize(parseFormula('=SUM(C2)', 0, 0, lookupRow, lookupCol, undefined, undefined, 'r1c1'))).toBe('=SUM({C{c1}}:{C{c1}})');
+    });
+
+    it('still reads cells, A1 references and function names when told the text is R1C1', () => {
+      const r1c1 = (f: string) => serialize(parseFormula(f, 1, 1, lookupRow, lookupCol, undefined, undefined, 'r1c1'));
+      expect(r1c1('=R1C1+RC[1]')).toBe('={R{r0}C{c0}}+{R[r1]C[c2]}');
+      expect(r1c1('=A1+B2')).toBe('={R[r0]C[c0]}+{R[r1]C[c1]}');
+      expect(r1c1('=COUNT(R1C1)+CHAR(65)+ROUND(1.5,0)+ROW()+COLUMN()')).toBe('=COUNT({R{r0}C{c0}})+CHAR(65)+ROUND(1.5,0)+ROW()+COLUMN()');
+    });
+
+    describe('on another sheet', () => {
+      const sheetIds = ['sr0', 'sr1', 'sr2', 'sr3'];
+      const sheetCols = ['sc0', 'sc1', 'sc2', 'sc3'];
+      const sheetIdLookup = (name: string) => (name === 'Data' || name === 'My Data') ? 's1' : undefined;
+      const sheetRowColLookup = (id: string) =>
+        id === 's1' ? { rowId: (i: number) => sheetIds[i] ?? `?row${i}`, colId: (i: number) => sheetCols[i] ?? `?col${i}` } : undefined;
+      const r1c1 = (f: string) => serialize(parseFormula(f, 1, 3, lookupRow, lookupCol, sheetIdLookup, sheetRowColLookup, 'r1c1'));
+
+      it.each([
+        ['=SUM(Data!C1:C1)', '=SUM({C{sc0}S{s1}}:{C{sc0}S{s1}})'],
+        ["=SUM('My Data'!C1:C1)", '=SUM({C{sc0}S{s1}}:{C{sc0}S{s1}})'],
+        ['=SUM(Data!C[-2]:C[-2])', '=SUM({C[sc1]S{s1}}:{C[sc1]S{s1}})'],
+        ["=SUM('My Data'!R2C1:C1)", '=SUM({R{sr1}C{sc0}S{s1}}:{C{sc0}S{s1}})'],
+        ['=SUM(Data!R[1]C[-2]:C[-2])', '=SUM({R[sr2]C[sc1]S{s1}}:{C[sc1]S{s1}})'],
+        ['=SUM(Data!R1:R1)', '=SUM({R{sr0}S{s1}}:{R{sr0}S{s1}})'],
+      ])('reads %s', (text, stored) => {
+        expect(r1c1(text)).toBe(stored);
+      });
+    });
+  });
+
+  describe('references already in the stored form', () => {
+    it.each([
+      '=COUNTIF({C{c1}}:{C{c1}},{R[r1]C[c1]})>1',
+      '=SUM({C[c2]}:{C[c2]})',
+      '=SUM({R{r2}C{c1}}:{C{c1}})',
+      '=SUM({R{r1}}:{R{r1}})',
+      '=SUM({C{c1}S{s9}}:{C{c1}S{s9}})',
+    ])('passes %s through unchanged', (stored) => {
+      expect(serialize(parseFormula(stored, 0, 3, lookupRow, lookupCol))).toBe(stored);
+      expect(serialize(parseFormula(stored, 0, 3, lookupRow, lookupCol, undefined, undefined, 'r1c1'))).toBe(stored);
     });
   });
 });
@@ -829,6 +878,53 @@ describe('serializeA1', () => {
   it('serializes function with range', () => {
     const ast = parseInternal('=SUM({R[r0]C[c0]}:{R[r3]C[c0]})');
     expect(serializeA1(ast, 0, 0, idToRowIndex, idToColIndex)).toBe('=SUM(A1:A4)');
+  });
+
+  describe('whole columns, whole rows and open-ended ranges', () => {
+    /** As shown to the user. */
+    const shown = (stored: string) => serializeA1(parseInternal(stored), 0, 0, idToRowIndex, idToColIndex);
+    /** As sent to HyperFormula, which needs a concrete rectangle: the sheet is 4 × 4. */
+    const expanded = (stored: string) => serializeA1(parseInternal(stored), 0, 0, idToRowIndex, idToColIndex, undefined, undefined, 4, 4);
+
+    it('shows them as typed', () => {
+      expect(shown('=SUM({C[c1]}:{C[c1]})')).toBe('=SUM(B:B)');
+      expect(shown('=SUM({C{c0}}:{C{c2}})')).toBe('=SUM($A:$C)');
+      expect(shown('=SUM({R{r0}}:{R{r0}})')).toBe('=SUM($1:$1)');
+      expect(shown('=SUM({R[r1]C[c1]}:{C[c1]})')).toBe('=SUM(B2:B)');
+    });
+
+    it('expands a whole column from row 1 to the last row', () => {
+      expect(expanded('=SUM({C[c1]}:{C[c1]})')).toBe('=SUM(B$1:B$4)');
+      expect(expanded('=SUM({C{c1}}:{C{c1}})')).toBe('=SUM($B$1:$B$4)');
+    });
+
+    it('expands several whole columns', () => {
+      expect(expanded('=SUM({C{c0}}:{C{c2}})')).toBe('=SUM($A$1:$C$4)');
+    });
+
+    it('expands a whole row from column A to the last column', () => {
+      expect(expanded('=SUM({R{r0}}:{R{r0}})')).toBe('=SUM($A$1:$D$1)');
+      expect(expanded('=SUM({R[r1]}:{R[r2]})')).toBe('=SUM($A2:$D3)');
+    });
+
+    it('ends an open-ended range at the last row', () => {
+      expect(expanded('=SUM({R[r1]C[c1]}:{C[c1]})')).toBe('=SUM(B2:B$4)');
+    });
+
+    it('sizes a range on another sheet by that sheet', () => {
+      const other = ['x0', 'x1', 'x2', 'x3', 'x4', 'x5'];
+      const otherCols = ['y0', 'y1'];
+      const name = (id: string) => (id === 's1' ? 'Data' : undefined);
+      const lines = (id: string) => (id === 's1' ? {
+        idToRowIndex: (rid: string) => { const i = other.indexOf(rid); return i === -1 ? undefined : i; },
+        idToColIndex: (cid: string) => { const i = otherCols.indexOf(cid); return i === -1 ? undefined : i; },
+        totalRows: other.length, totalCols: otherCols.length,
+      } : undefined);
+      const onData = (stored: string) => serializeA1(parseInternal(stored), 0, 0, idToRowIndex, idToColIndex, name, lines, 4, 4);
+      expect(onData('=SUM({C[y0]S{s1}}:{C[y0]S{s1}})')).toBe('=SUM(Data!A$1:A$6)');
+      expect(onData('=SUM({R{x1}C{y0}S{s1}}:{C{y0}S{s1}})')).toBe('=SUM(Data!$A$2:$A$6)');
+      expect(onData('=SUM({R{x0}S{s1}}:{R{x0}S{s1}})')).toBe('=SUM(Data!$A$1:$B$1)');
+    });
   });
 });
 

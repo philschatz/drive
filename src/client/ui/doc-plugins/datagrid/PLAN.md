@@ -63,6 +63,8 @@ Formulas are stored using UUID-based references:
 
 **Why R1C1 for clipboard?** When pasting, the destination position is not known at copy time. R1C1 stores relative offsets that survive position changes, while A1 cell addresses are position-absolute. `data-sheets-formula` attributes in HTML clipboard carry R1C1.
 
+R1C1 text cannot always be told from A1: a whole column is `C1` and a whole row `R1`, which are also cells. Fill and paste therefore call `a1ToInternal(…, 'r1c1')`; text someone typed is read as A1. A range may leave out a line and stays that way when stored: `B:B` is `{C}:{C}`, `1:1` is `{R}:{R}`, `B2:B` is `{RC}:{C}`. The sheet's last row is filled in only when the formula goes to HyperFormula.
+
 ---
 
 ## 3. HyperFormula Integration

@@ -1,5 +1,6 @@
 import {
   parseHtmlClipboard,
+  parseHtmlClipboardCells,
   buildClipboardData,
 } from './clipboard';
 import {
@@ -62,6 +63,42 @@ describe('parseHtmlClipboard', () => {
     </tr></table>`;
     const rows = parseHtmlClipboard(html);
     expect(rows).toEqual([['plain', '=R[-1]C[0]']]);
+  });
+});
+
+describe('parseHtmlClipboardCells', () => {
+  it('says which cells are R1C1 formulas: those carrying data-sheets-formula', () => {
+    // The second cell only shows text that starts with "=": nothing says it is R1C1.
+    const html = `<table><tr>
+      <td data-sheets-formula="=SUM(C1:C1)">6</td>
+      <td>=C1</td>
+      <td>plain</td>
+    </tr></table>`;
+    expect(parseHtmlClipboardCells(html)).toEqual({
+      rows: [['=SUM(C1:C1)', '=C1', 'plain']],
+      r1c1: [[true, false, false]],
+    });
+  });
+
+  it('is null when there is no table', () => {
+    expect(parseHtmlClipboardCells('<p>hello</p>')).toBeNull();
+  });
+});
+
+describe('copying whole columns and open-ended ranges', () => {
+  it('writes them as R1C1 and reads them back where they are pasted', () => {
+    // A1: =SUM($C:$C)+SUM(B2:B)
+    const cells: Record<string, { value: string }> = {
+      'r0:c0': { value: a1ToInternal('=SUM($C:$C)+SUM(B2:B)', 0, 0, rowIds, colIds) },
+    };
+    const clipData = buildClipboardData(cells, null, { minRow: 0, maxRow: 0, minCol: 0, maxCol: 0 }, rowIds, colIds, 's1');
+    expect(clipData!.values).toEqual([['=SUM(C3:C3)+SUM(R[1]C[1]:C[1])']]);
+
+    const parsed = parseHtmlClipboardCells(clipData!.html)!;
+    expect(parsed.r1c1).toEqual([[true]]);
+    // Pasted one row down and one column right, at B2.
+    const stored = a1ToInternal(parsed.rows[0][0], 1, 1, rowIds, colIds, undefined, undefined, undefined, undefined, 'r1c1');
+    expect(internalToA1(stored, 1, 1, rowIds, colIds)).toBe('=SUM($C:$C)+SUM(C3:C)');
   });
 });
 

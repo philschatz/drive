@@ -1,4 +1,4 @@
-import type { FormulaNode, CellRef, ErrorLiteral } from './formula-parser';
+import type { FormulaNode, CellRef, ErrorLiteral, FormulaNotation } from './formula-parser';
 import { parseInternal, serialize, serializeA1, serializeR1C1, parseFormula, mapFormulaNodes } from './formula-parser';
 
 /** Sort map entries by their float index. */
@@ -29,6 +29,10 @@ export function letterToColIndex(letters: string): number {
 /**
  * Convert A1-style formula to canonical internal format.
  * Uses parseFormula to parse A1 refs, then serialize to canonical {R...C...} format.
+ *
+ * Pass `notation: 'r1c1'` when the text is known to be R1C1 — it came from
+ * `internalToR1C1` or from a clipboard's `data-sheets-formula`. A whole column
+ * there is `C1`, which typed text means as the cell C1.
  */
 export function a1ToInternal(
   formula: string,
@@ -45,6 +49,7 @@ export function a1ToInternal(
   } | undefined,
   onMissingRow?: (idx: number) => string,
   onMissingCol?: (idx: number) => string,
+  notation: FormulaNotation = 'auto',
 ): string {
   const ast = parseFormula(
     formula, cellRow, cellCol,
@@ -58,11 +63,10 @@ export function a1ToInternal(
           return {
             rowId: (idx) => ids.rowIds[idx] ?? ids.onMissingRow?.(idx) ?? `?row${idx}`,
             colId: (idx) => ids.colIds[idx] ?? ids.onMissingCol?.(idx) ?? `?col${idx}`,
-            totalRows: ids.rowIds.length,
           };
         }
       : undefined,
-    sortedRowIds.length,
+    notation,
   );
   return serialize(ast);
 }
@@ -70,6 +74,12 @@ export function a1ToInternal(
 /**
  * Convert canonical internal format back to A1-style formula.
  * Parses canonical {R...C...} refs, then serializes to A1.
+ *
+ * With `expandWholeRefs` the result is for HyperFormula, not for display, and
+ * differs in two ways: a whole column or row gets concrete bounds (`B:B` →
+ * `B$1:B$5`), and a formula that is nothing but a range (`=Data!A:A`) is
+ * wrapped as an array (`={Data!A$1:A$5}`). HyperFormula answers `#VALUE!` to a
+ * bare range, and to `ARRAYFORMULA` of one; the array spills it, as Sheets does.
  */
 export function internalToA1(
   formula: string,
@@ -85,7 +95,7 @@ export function internalToA1(
 ): string {
   try {
     const ast = parseInternal(formula);
-    return serializeA1(
+    const a1 = serializeA1(
       ast, cellRow, cellCol,
       (id) => { const idx = sortedRowIds.indexOf(id); return idx === -1 ? undefined : idx; },
       (id) => { const idx = sortedColIds.indexOf(id); return idx === -1 ? undefined : idx; },
@@ -104,6 +114,9 @@ export function internalToA1(
       expandWholeRefs ? sortedRowIds.length : undefined,
       expandWholeRefs ? sortedColIds.length : undefined,
     );
+    // A range that lost an end (a deleted line, an unknown sheet) is `#REF!` and stays bare.
+    if (expandWholeRefs && ast.body.type === 'range' && !a1.includes('#REF!')) return `={${a1.slice(1)}}`;
+    return a1;
   } catch {
     return formula;
   }

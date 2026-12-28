@@ -26,22 +26,36 @@ export function escHtml(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
-/** Parse LibreOffice / Google Sheets HTML clipboard into a 2-D array of values.
- *  Prefers data-sheets-formula (R1C1) when present, falls back to text content. */
-export function parseHtmlClipboard(html: string): string[][] | null {
+/**
+ * Parse LibreOffice / Google Sheets HTML clipboard into a 2-D array of values.
+ * Prefers data-sheets-formula (R1C1) when present, falls back to text content.
+ *
+ * `r1c1` says, cell by cell, which of the two it was. A formula from the
+ * attribute is R1C1, where `C1` is a whole column; a cell that merely shows
+ * text starting with `=` is whatever its author typed, and is read as A1.
+ */
+export function parseHtmlClipboardCells(html: string): { rows: string[][]; r1c1: boolean[][] } | null {
   const doc = new DOMParser().parseFromString(html, 'text/html');
   const table = doc.querySelector('table');
   if (!table) return null;
   const rows: string[][] = [];
+  const r1c1: boolean[][] = [];
   for (const tr of table.querySelectorAll('tr')) {
     const cells: string[] = [];
+    const flags: boolean[] = [];
     for (const td of tr.querySelectorAll('td, th')) {
       const formula = td.getAttribute('data-sheets-formula');
       cells.push(formula ?? td.textContent ?? '');
+      flags.push(formula != null);
     }
-    if (cells.length > 0) rows.push(cells);
+    if (cells.length > 0) { rows.push(cells); r1c1.push(flags); }
   }
-  return rows.length > 0 ? rows : null;
+  return rows.length > 0 ? { rows, r1c1 } : null;
+}
+
+/** The values of `parseHtmlClipboardCells`, without which of them are R1C1. */
+export function parseHtmlClipboard(html: string): string[][] | null {
+  return parseHtmlClipboardCells(html)?.rows ?? null;
 }
 
 /** Derive the selection range from selectedCell and selectionAnchor. */

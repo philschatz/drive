@@ -7,6 +7,30 @@ import type { FormulaAST } from './formula-ast';
 type IdLookup = (index: number) => string;
 
 /**
+ * What the text of a formula is written in.
+ *
+ * `'auto'` is text someone typed: A1, with R1C1 and stored references accepted
+ * where they cannot be mistaken for A1.
+ *
+ * `'r1c1'` is text known to be R1C1: a formula on its way through fill or
+ * paste. It matters for whole columns and rows, which R1C1 writes `C1` and
+ * `R1`, and those are also the A1 cells C1 and R1. Read as A1, `=SUM($A:$A)`
+ * filled down came back as `=SUM(C1:C1)`.
+ */
+export type FormulaNotation = 'auto' | 'r1c1';
+
+type Converted = { result: string; consumed: number };
+
+const A1_CELL = /^(\$?)([A-Za-z]{1,3})(\$?)(\d+)(?![A-Za-z0-9_(])/;
+const A1_COLUMN = /^(\$?)([A-Za-z]{1,3})(?![A-Za-z0-9(])/;
+const A1_COLUMN_THEN_CELL = /^(\$?)([A-Za-z]{1,3}):(\$?)([A-Za-z]{1,3})(\$?)(\d+)(?![A-Za-z0-9_(])/;
+const A1_COLUMNS = /^(\$?)([A-Za-z]{1,3}):(\$?)([A-Za-z]{1,3})(?![A-Za-z0-9(])/;
+const A1_ROWS = /^(\$?)(\d+):(\$?)(\d+)(?![A-Za-z_.(])/;
+const R1C1_CELL = /^R(\d+|\[-?\d+\])?C(\d+|\[-?\d+\])?(?![A-Za-z])/;
+// A whole row or column. Never a name: `C1(`, `C2024!A1` (a sheet), `R2D2`.
+const R1C1_LINE = /^([RC])(\d+|\[-?\d+\])(?![A-Za-z0-9_(\[!])/;
+
+/**
  * Parse a formula in A1, R1C1, or canonical format, always producing
  * a canonical AST with CellRef nodes using CellRefPart { id, relative }.
  *
@@ -15,6 +39,11 @@ type IdLookup = (index: number) => string;
  *
  * When `lookupSheetId` is provided, `SheetName!A1` and `'Sheet Name'!A1`
  * prefixes are converted to `S{sheetId}` in the canonical form.
+ *
+ * A range may leave out a line. `B:B` is the whole column (`{C}:{C}`), `1:1`
+ * the whole row (`{R}:{R}`) and `B2:B` runs from B2 to the end of the column
+ * (`{RC}:{C}`). None of them names the sheet's last row: that is filled in
+ * each time the formula is evaluated, so a row added later is included.
  */
 export function parseFormula(
   formula: string,
@@ -22,9 +51,8 @@ export function parseFormula(
   lookupRowId: IdLookup, lookupColId: IdLookup,
   lookupSheetId?: (name: string) => string | undefined,
   /** For cross-sheet refs: given a sheetId, return row/col lookups for that sheet. */
-  lookupSheetRowColIds?: (sheetId: string) => { rowId: IdLookup; colId: IdLookup; totalRows?: number } | undefined,
-  /** Total number of rows in the current sheet. Used to resolve partial ranges like B2:B → B2:B{lastRow}. */
-  totalRows?: number,
+  lookupSheetRowColIds?: (sheetId: string) => { rowId: IdLookup; colId: IdLookup } | undefined,
+  notation: FormulaNotation = 'auto',
 ): FormulaAST {
   let result = '';
   let i = 0;
@@ -86,12 +114,17 @@ export function parseFormula(
     return j > 0 && /[A-Za-z0-9_.]/.test(formula[j - 1]);
   }
 
+  /** The row and column id lookups of the sheet a reference is on. */
+  function linesOf(targetSheetId?: string): { rowId: IdLookup; colId: IdLookup } {
+    const sheetLookups = targetSheetId && lookupSheetRowColIds ? lookupSheetRowColIds(targetSheetId) : undefined;
+    return { rowId: sheetLookups?.rowId ?? lookupRowId, colId: sheetLookups?.colId ?? lookupColId };
+  }
+
   /** Convert a column-only ref (e.g. B or $B) to canonical format — omits R part. */
   function convertColOnly(dollarCol: string, colLetters: string, sheetSuffix: string, targetSheetId?: string): string {
     const colIdx = letterToColIndex(colLetters.toUpperCase());
     const colAbsolute = dollarCol === '$';
-    const sheetLookups = targetSheetId && lookupSheetRowColIds ? lookupSheetRowColIds(targetSheetId) : undefined;
-    const colId = (sheetLookups?.colId ?? lookupColId)(colIdx);
+    const colId = linesOf(targetSheetId).colId(colIdx);
     const colStr = colAbsolute ? `{${colId}}` : `[${colId}]`;
     return `{C${colStr}${sheetSuffix}}`;
   }
@@ -100,81 +133,146 @@ export function parseFormula(
   function convertRowOnly(dollarRow: string, rowDigits: string, sheetSuffix: string, targetSheetId?: string): string {
     const rowIdx = parseInt(rowDigits, 10) - 1;
     const rowAbsolute = dollarRow === '$';
-    const sheetLookups = targetSheetId && lookupSheetRowColIds ? lookupSheetRowColIds(targetSheetId) : undefined;
-    const rowId = (sheetLookups?.rowId ?? lookupRowId)(rowIdx);
+    const rowId = linesOf(targetSheetId).rowId(rowIdx);
     const rowStr = rowAbsolute ? `{${rowId}}` : `[${rowId}]`;
     return `{R${rowStr}${sheetSuffix}}`;
   }
 
-  /** Try to match and convert an R1C1 ref at the given position. Returns null if no match. */
-  function tryConvertR1C1(
-    rest: string,
-    sheetSuffix = '',
-    targetSheetId?: string,
-  ): { result: string; consumed: number } | null {
-    const r1c1Match = rest.match(/^R(\d+|\[-?\d+\])?C(\d+|\[-?\d+\])?(?![A-Za-z])/);
-    if (!r1c1Match) return null;
-    const rowPart = r1c1Match[1] ?? '[0]';
-    const colPart = r1c1Match[2] ?? '[0]';
-    const sheetLookups = targetSheetId && lookupSheetRowColIds ? lookupSheetRowColIds(targetSheetId) : undefined;
-
-    let rowId: string;
-    let rowRelative: boolean;
-    if (rowPart[0] === '[') {
-      const offset = parseInt(rowPart.slice(1, -1), 10);
-      rowId = (sheetLookups?.rowId ?? lookupRowId)(cellRow + offset);
-      rowRelative = true;
-    } else {
-      const idx = parseInt(rowPart, 10) - 1;
-      rowId = (sheetLookups?.rowId ?? lookupRowId)(idx);
-      rowRelative = false;
-    }
-
-    let colId: string;
-    let colRelative: boolean;
-    if (colPart[0] === '[') {
-      const offset = parseInt(colPart.slice(1, -1), 10);
-      colId = (sheetLookups?.colId ?? lookupColId)(cellCol + offset);
-      colRelative = true;
-    } else {
-      const idx = parseInt(colPart, 10) - 1;
-      colId = (sheetLookups?.colId ?? lookupColId)(idx);
-      colRelative = false;
-    }
-
-    const rowStr = rowRelative ? `[${rowId}]` : `{${rowId}}`;
-    const colStr = colRelative ? `[${colId}]` : `{${colId}}`;
-    let out = `{R${rowStr}C${colStr}${sheetSuffix}}`;
-
-    let consumed = r1c1Match[0].length;
-    // Handle R1C1 range: R2C3:R1642C3
-    if (consumed < rest.length && rest[consumed] === ':') {
-      const rangeRest = rest.slice(consumed + 1);
-      const r1c1Match2 = rangeRest.match(/^R(\d+|\[-?\d+\])?C(\d+|\[-?\d+\])?(?![A-Za-z])/);
-      if (r1c1Match2) {
-        const conv2 = tryConvertR1C1(rangeRest, sheetSuffix, targetSheetId);
-        if (conv2) {
-          out += ':' + conv2.result;
-          consumed += 1 + conv2.consumed;
-        }
-      }
-    }
-    return { result: out, consumed };
-  }
-
   /** Convert an A1 cell ref to canonical format with optional sheet suffix. */
-  function convertA1(full: string, dollarCol: string, colLetters: string, dollarRow: string, rowDigits: string, sheetSuffix: string, targetSheetId?: string): string {
+  function convertA1(dollarCol: string, colLetters: string, dollarRow: string, rowDigits: string, sheetSuffix: string, targetSheetId?: string): string {
     const colIdx = letterToColIndex(colLetters.toUpperCase());
     const rowIdx = parseInt(rowDigits, 10) - 1;
     const colAbsolute = dollarCol === '$';
     const rowAbsolute = dollarRow === '$';
     // For cross-sheet refs, use the target sheet's row/col lookups
-    const sheetLookups = targetSheetId && lookupSheetRowColIds ? lookupSheetRowColIds(targetSheetId) : undefined;
-    const rowId = (sheetLookups?.rowId ?? lookupRowId)(rowIdx);
-    const colId = (sheetLookups?.colId ?? lookupColId)(colIdx);
+    const lines = linesOf(targetSheetId);
+    const rowId = lines.rowId(rowIdx);
+    const colId = lines.colId(colIdx);
     const rowStr = rowAbsolute ? `{${rowId}}` : `[${rowId}]`;
     const colStr = colAbsolute ? `{${colId}}` : `[${colId}]`;
     return `{R${rowStr}C${colStr}${sheetSuffix}}`;
+  }
+
+  /**
+   * One R1C1 reference at the start of `rest`: a cell (`R2C3`, `R[-1]C`, `RC`), a
+   * whole column (`C3`, `C[-1]`) or a whole row (`R2`, `R[1]`).
+   *
+   * `C3` and `R2` are also A1 cells, so those two are read as lines only when
+   * `absoluteLines` is set. `C[-1]` and `R[1]` hold a bracket, which no A1
+   * reference does, and are read always.
+   */
+  function matchR1C1(
+    rest: string, sheetSuffix: string, targetSheetId: string | undefined, absoluteLines: boolean,
+  ): { text: string; length: number; line: boolean } | null {
+    const lines = linesOf(targetSheetId);
+    // `[n]` is an offset from this cell, a bare number a 1-based position.
+    const rowPart = (part: string) => part[0] === '['
+      ? `[${lines.rowId(cellRow + parseInt(part.slice(1, -1), 10))}]`
+      : `{${lines.rowId(parseInt(part, 10) - 1)}}`;
+    const colPart = (part: string) => part[0] === '['
+      ? `[${lines.colId(cellCol + parseInt(part.slice(1, -1), 10))}]`
+      : `{${lines.colId(parseInt(part, 10) - 1)}}`;
+
+    const cell = rest.match(R1C1_CELL);
+    if (cell) {
+      // A missing part is this cell's own row or column: RC[-1], R[-1]C, RC.
+      return { text: `{R${rowPart(cell[1] ?? '[0]')}C${colPart(cell[2] ?? '[0]')}${sheetSuffix}}`, length: cell[0].length, line: false };
+    }
+    const line = rest.match(R1C1_LINE);
+    if (line && (absoluteLines || line[2][0] === '[')) {
+      const part = line[1] === 'R' ? rowPart(line[2]) : colPart(line[2]);
+      return { text: `{${line[1]}${part}${sheetSuffix}}`, length: line[0].length, line: true };
+    }
+    return null;
+  }
+
+  /** Try to match and convert an R1C1 ref, or a range of two, at the given position. Returns null if no match. */
+  function tryConvertR1C1(rest: string, sheetSuffix = '', targetSheetId?: string): Converted | null {
+    const first = matchR1C1(rest, sheetSuffix, targetSheetId, notation === 'r1c1');
+    if (!first) return null;
+    // A range: R2C3:R1642C3, C[-2]:C[-2]. Its first end was R1C1, so the second is
+    // too, whatever the notation: in `R2C1:C1` the `C1` is a column.
+    if (rest[first.length] === ':') {
+      const second = matchR1C1(rest.slice(first.length + 1), sheetSuffix, targetSheetId, true);
+      if (second) return { result: first.text + ':' + second.text, consumed: first.length + 1 + second.length };
+    }
+    // R1C1 may write a whole column once (`C1`). Stored, it is always a range.
+    return { result: first.line ? first.text + ':' + first.text : first.text, consumed: first.length };
+  }
+
+  /**
+   * The reference at the start of `rest` in canonical form, or null if there is
+   * none. `sheetSuffix` and `targetSheetId` are set when a `Sheet!` prefix came
+   * just before it; both ends of a range are then on that sheet.
+   */
+  function convertReference(rest: string, sheetSuffix: string, targetSheetId?: string): Converted | null {
+    // Text known to be R1C1 is read as R1C1 first: there `C1:C1` is column 1.
+    if (notation === 'r1c1') {
+      const r1c1 = tryConvertR1C1(rest, sheetSuffix, targetSheetId);
+      if (r1c1) return r1c1;
+    }
+
+    const cell = rest.match(A1_CELL);
+    if (cell) {
+      const from = convertA1(cell[1], cell[2], cell[3], cell[4], sheetSuffix, targetSheetId);
+      if (rest[cell[0].length] === ':') {
+        const after = rest.slice(cell[0].length + 1);
+        const to = after.match(A1_CELL);
+        if (to) {
+          // A1:B2
+          return {
+            result: from + ':' + convertA1(to[1], to[2], to[3], to[4], sheetSuffix, targetSheetId),
+            consumed: cell[0].length + 1 + to[0].length,
+          };
+        }
+        // B2:B — open-ended. The end is the column itself, not the row that is
+        // last today, so a row added below is part of the range.
+        const column = after.match(A1_COLUMN);
+        if (column) {
+          return {
+            result: from + ':' + convertColOnly(column[1], column[2], sheetSuffix, targetSheetId),
+            consumed: cell[0].length + 1 + column[0].length,
+          };
+        }
+      }
+      return { result: from, consumed: cell[0].length };
+    }
+
+    // R2C3, RC[-1], and the forms of a whole row or column that hold a bracket.
+    if (notation !== 'r1c1') {
+      const r1c1 = tryConvertR1C1(rest, sheetSuffix, targetSheetId);
+      if (r1c1) return r1c1;
+    }
+
+    // B:B5 — a column-only start is row 1
+    const columnThenCell = rest.match(A1_COLUMN_THEN_CELL);
+    if (columnThenCell) {
+      const m = columnThenCell;
+      return {
+        result: convertA1(m[1], m[2], '', '1', sheetSuffix, targetSheetId) + ':' + convertA1(m[3], m[4], m[5], m[6], sheetSuffix, targetSheetId),
+        consumed: m[0].length,
+      };
+    }
+
+    // Whole columns: B:B, $A:$C, A:Z
+    const columns = rest.match(A1_COLUMNS);
+    if (columns) {
+      return {
+        result: convertColOnly(columns[1], columns[2], sheetSuffix, targetSheetId) + ':' + convertColOnly(columns[3], columns[4], sheetSuffix, targetSheetId),
+        consumed: columns[0].length,
+      };
+    }
+
+    // Whole rows: 1:1, $1:$5
+    const rows = rest.match(A1_ROWS);
+    if (rows) {
+      return {
+        result: convertRowOnly(rows[1], rows[2], sheetSuffix, targetSheetId) + ':' + convertRowOnly(rows[3], rows[4], sheetSuffix, targetSheetId),
+        consumed: rows[0].length,
+      };
+    }
+
+    return null;
   }
 
   while (i < len) {
@@ -202,8 +300,9 @@ export function parseFormula(
       continue;
     }
 
-    // Canonical refs: pass through unchanged
-    if (ch === '{' && i + 1 < len && formula[i + 1] === 'R') {
+    // Canonical refs: pass through unchanged. `{C{id}}` (a whole column) as well
+    // as `{R…}`: read letter by letter, the id inside it was taken for a cell.
+    if (ch === '{' && /^\{[RC][{\[]/.test(formula.slice(i, i + 3))) {
       // Find closing }
       let j = i + 2;
       let depth = 1;
@@ -219,77 +318,16 @@ export function parseFormula(
 
     // Quoted sheet prefix: 'Sheet Name'!A1
     if (ch === "'" && lookupSheetId) {
-      const saved = i;
       const sheetResult = tryParseSheetPrefix();
       if (sheetResult) {
         const [sheetId, afterBang] = sheetResult;
-        const sheetSuffix = `S{${sheetId}}`;
-        i = afterBang;
-        // Now expect a cell ref or column range (A1 format) right after the !
-        const rest = formula.slice(i);
-        const a1Match = rest.match(/^(\$?)([A-Za-z]{1,3})(\$?)(\d+)(?![A-Za-z0-9_(])/);
-        if (a1Match) {
-          result += convertA1(a1Match[0], a1Match[1], a1Match[2], a1Match[3], a1Match[4], sheetSuffix, sheetId);
-          i += a1Match[0].length;
-          // Range: 'Sheet'!A1:B2 — second endpoint inherits sheet
-          if (i < len && formula[i] === ':') {
-            const rangeRest = formula.slice(i + 1);
-            const a1Match2 = rangeRest.match(/^(\$?)([A-Za-z]{1,3})(\$?)(\d+)(?![A-Za-z0-9_(])/);
-            if (a1Match2) {
-              result += ':' + convertA1(a1Match2[0], a1Match2[1], a1Match2[2], a1Match2[3], a1Match2[4], sheetSuffix, sheetId);
-              i += 1 + a1Match2[0].length;
-            } else {
-              // Partial range end: 'Sheet'!B2:B — missing row = last row
-              const effectiveRows = lookupSheetRowColIds?.(sheetId)?.totalRows ?? totalRows;
-              if (effectiveRows != null) {
-                const colOnlyEnd = rangeRest.match(/^(\$?)([A-Za-z]{1,3})(?![A-Za-z0-9(])/);
-                if (colOnlyEnd) {
-                  result += ':' + convertA1('', colOnlyEnd[1], colOnlyEnd[2], '', String(effectiveRows), sheetSuffix, sheetId);
-                  i += 1 + colOnlyEnd[0].length;
-                }
-              }
-            }
-          }
+        const converted = convertReference(formula.slice(afterBang), `S{${sheetId}}`, sheetId);
+        if (converted) {
+          result += converted.result;
+          i = afterBang + converted.consumed;
           continue;
         }
-        // Partial range: B:B5 — column-only start (row 1), full cell ref end
-        {
-          const effectiveRows = lookupSheetRowColIds?.(sheetId)?.totalRows ?? totalRows;
-          if (effectiveRows != null) {
-            const partialStartMatch = rest.match(/^(\$?)([A-Za-z]{1,3}):(\$?)([A-Za-z]{1,3})(\$?)(\d+)(?![A-Za-z0-9_(])/);
-            if (partialStartMatch) {
-              result += convertA1('', partialStartMatch[1], partialStartMatch[2], '', '1', sheetSuffix, sheetId)
-                + ':' + convertA1('', partialStartMatch[3], partialStartMatch[4], partialStartMatch[5], partialStartMatch[6], sheetSuffix, sheetId);
-              i += partialStartMatch[0].length;
-              continue;
-            }
-          }
-        }
-        // Column range: B:B, $A:$C
-        const colRangeMatch = rest.match(/^(\$?)([A-Za-z]{1,3}):(\$?)([A-Za-z]{1,3})(?![A-Za-z0-9(])/);
-        if (colRangeMatch) {
-          result += convertColOnly(colRangeMatch[1], colRangeMatch[2], sheetSuffix, sheetId)
-            + ':' + convertColOnly(colRangeMatch[3], colRangeMatch[4], sheetSuffix, sheetId);
-          i += colRangeMatch[0].length;
-          continue;
-        }
-        // Row range: 1:1, $1:$5
-        const rowRangeMatch = rest.match(/^(\$?)(\d+):(\$?)(\d+)(?![A-Za-z(])/);
-        if (rowRangeMatch) {
-          result += convertRowOnly(rowRangeMatch[1], rowRangeMatch[2], sheetSuffix, sheetId)
-            + ':' + convertRowOnly(rowRangeMatch[3], rowRangeMatch[4], sheetSuffix, sheetId);
-          i += rowRangeMatch[0].length;
-          continue;
-        }
-        // Try R1C1 format after quoted sheet prefix: 'Sheet'!R2C3
-        const r1c1Result = tryConvertR1C1(rest, sheetSuffix, sheetId);
-        if (r1c1Result) {
-          result += r1c1Result.result;
-          i += r1c1Result.consumed;
-          continue;
-        }
-        // Not a valid ref after sheet name — backtrack
-        i = saved;
+        // Not a valid ref after the sheet name — it becomes #REF! below
       }
       // Sheet not found — consume 'Name'! syntax and emit #REF! for the ref
       {
@@ -314,12 +352,23 @@ export function parseFormula(
     // R1C1 format: R followed by digit or [ (but not followed by letter making it a cell ref like R1 in A1 mode)
     // R1C1 absolute: R<digits>C<digits> (1-based)
     // R1C1 relative: R[<offset>]C[<offset>]
-    // Mixed combinations
-    if (ch === 'R' && i + 1 < len && !midWord(i)) {
+    // Mixed combinations, and a whole row or column: R[1], C[-2] (R1 and C3 only in R1C1 text)
+    if ((ch === 'R' || ch === 'C') && i + 1 < len && !midWord(i)) {
       const converted = tryConvertR1C1(formula.slice(i));
       if (converted) {
         result += converted.result;
         i += converted.consumed;
+        continue;
+      }
+    }
+
+    // A whole row written without `$`: 1:1, 2:5. Nothing else in a formula is
+    // digits, a colon, digits.
+    if (ch >= '0' && ch <= '9' && !midWord(i)) {
+      const rows = formula.slice(i).match(A1_ROWS);
+      if (rows) {
+        result += convertRowOnly(rows[1], rows[2], '') + ':' + convertRowOnly(rows[3], rows[4], '');
+        i += rows[0].length;
         continue;
       }
     }
@@ -351,89 +400,14 @@ export function parseFormula(
         }
       }
 
-      const rest = formula.slice(i);
-      const a1Match = rest.match(/^(\$?)([A-Za-z]{1,3})(\$?)(\d+)(?![A-Za-z0-9_(])/);
-      if (a1Match) {
-        result += convertA1(a1Match[0], a1Match[1], a1Match[2], a1Match[3], a1Match[4], sheetSuffix, targetSheetId);
-        i += a1Match[0].length;
-        // Range: Sheet!A1:B2 — second endpoint inherits sheet
-        if (sheetSuffix && i < len && formula[i] === ':') {
-          const rangeRest = formula.slice(i + 1);
-          const a1Match2 = rangeRest.match(/^(\$?)([A-Za-z]{1,3})(\$?)(\d+)(?![A-Za-z0-9_(])/);
-          if (a1Match2) {
-            result += ':' + convertA1(a1Match2[0], a1Match2[1], a1Match2[2], a1Match2[3], a1Match2[4], sheetSuffix, targetSheetId);
-            i += 1 + a1Match2[0].length;
-          } else {
-            // Partial range end: Sheet!B2:B — missing row = last row
-            const effectiveRows = (targetSheetId && lookupSheetRowColIds?.(targetSheetId)?.totalRows) ?? totalRows;
-            if (effectiveRows != null) {
-              const colOnlyEnd = rangeRest.match(/^(\$?)([A-Za-z]{1,3})(?![A-Za-z0-9(])/);
-              if (colOnlyEnd) {
-                result += ':' + convertA1('', colOnlyEnd[1], colOnlyEnd[2], '', String(effectiveRows), sheetSuffix, targetSheetId);
-                i += 1 + colOnlyEnd[0].length;
-              }
-            }
-          }
-        }
-        // Partial range end (no sheet prefix): B2:B — missing row = last row
-        if (!sheetSuffix && i < len && formula[i] === ':') {
-          const rangeRest = formula.slice(i + 1);
-          // Only handle column-only after colon (full ref B2:B5 is handled by parseInternal)
-          const fullRefCheck = rangeRest.match(/^(\$?)([A-Za-z]{1,3})(\$?)(\d+)(?![A-Za-z0-9_(])/);
-          if (!fullRefCheck && totalRows != null) {
-            const colOnlyEnd = rangeRest.match(/^(\$?)([A-Za-z]{1,3})(?![A-Za-z0-9(])/);
-            if (colOnlyEnd) {
-              result += ':' + convertA1('', colOnlyEnd[1], colOnlyEnd[2], '', String(totalRows), '', undefined);
-              i += 1 + colOnlyEnd[0].length;
-            }
-          }
-        }
+      const converted = convertReference(formula.slice(i), sheetSuffix, targetSheetId);
+      if (converted) {
+        result += converted.result;
+        i += converted.consumed;
         continue;
       }
 
-      // Try R1C1 format after unquoted sheet prefix: SheetName!R2C3
-      {
-        const r1c1Result = tryConvertR1C1(rest, sheetSuffix, targetSheetId);
-        if (r1c1Result) {
-          result += r1c1Result.result;
-          i += r1c1Result.consumed;
-          continue;
-        }
-      }
-
-      // Partial range: B:B5 — column-only start (row 1), full cell ref end (with optional sheet prefix)
-      {
-        const effectiveRows = (targetSheetId && lookupSheetRowColIds?.(targetSheetId)?.totalRows) ?? totalRows;
-        if (effectiveRows != null) {
-          const partialStartMatch = rest.match(/^(\$?)([A-Za-z]{1,3}):(\$?)([A-Za-z]{1,3})(\$?)(\d+)(?![A-Za-z0-9_(])/);
-          if (partialStartMatch) {
-            result += convertA1('', partialStartMatch[1], partialStartMatch[2], '', '1', sheetSuffix, targetSheetId)
-              + ':' + convertA1('', partialStartMatch[3], partialStartMatch[4], partialStartMatch[5], partialStartMatch[6], sheetSuffix, targetSheetId);
-            i += partialStartMatch[0].length;
-            continue;
-          }
-        }
-      }
-
-      // Column range: B:B, $A:$C, A:Z (with optional sheet prefix)
-      const colRangeMatch = rest.match(/^(\$?)([A-Za-z]{1,3}):(\$?)([A-Za-z]{1,3})(?![A-Za-z0-9(])/);
-      if (colRangeMatch) {
-        result += convertColOnly(colRangeMatch[1], colRangeMatch[2], sheetSuffix, targetSheetId)
-          + ':' + convertColOnly(colRangeMatch[3], colRangeMatch[4], sheetSuffix, targetSheetId);
-        i += colRangeMatch[0].length;
-        continue;
-      }
-
-      // Row range starting with $: $1:$5 (with optional sheet prefix)
-      const rowRangeMatch = rest.match(/^(\$)(\d+):(\$?)(\d+)(?![A-Za-z(])/);
-      if (rowRangeMatch) {
-        result += convertRowOnly(rowRangeMatch[1], rowRangeMatch[2], sheetSuffix, targetSheetId)
-          + ':' + convertRowOnly(rowRangeMatch[3], rowRangeMatch[4], sheetSuffix, targetSheetId);
-        i += rowRangeMatch[0].length;
-        continue;
-      }
-
-      // If we consumed a sheet prefix but no A1 ref or column/row range followed, backtrack
+      // If we consumed a sheet prefix but no reference followed, backtrack
       if (sheetSuffix) {
         i = saved;
       }

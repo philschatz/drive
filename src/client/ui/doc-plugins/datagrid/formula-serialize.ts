@@ -127,7 +127,18 @@ function serializeNodeFmt(
 
 // ─── Serialize to A1 format ──────────────────────────────────────────────────
 
-/** Serialize an AST to A1 format. Relative refs become A1, absolute become $A$1. */
+/**
+ * Serialize an AST to A1 format. Relative refs become A1, absolute become $A$1.
+ *
+ * Without totals this is the text shown to the user, where a whole column is
+ * `B:B` and an open-ended range `B2:B`. With `totalRows`/`totalCols` (the size
+ * of the sheet, or of the sheet a reference names) it is the text for
+ * HyperFormula, which needs a concrete rectangle: a whole column runs from row
+ * 1 to the last row, a whole row from column A to the last column. Which of
+ * the two an endpoint gets depends on which end of the range it is, so `B:B`
+ * is `B$1:B$5` — given the last row at both ends it was the single cell
+ * `B$5:B$5`, and `SUM(B:B)` added up one row.
+ */
 export function serializeA1(
   ast: FormulaAST,
   cellRow: number, cellCol: number,
@@ -138,23 +149,15 @@ export function serializeA1(
   totalRows?: number,
   totalCols?: number,
 ): string {
-  const ref = (node: CellRef, r: ResolvedRef): string => {
+  const ref = (node: CellRef, r: ResolvedRef, end: 'from' | 'to'): string => {
     let cellA1: string;
     if (r.isWholeCol) {
       const colStr = (node.col.relative ? '' : '$') + colIndexToLetter(r.colIdx!);
-      if (r.totalRows !== undefined) {
-        // HyperFormula doesn't support bare column refs — expand to concrete last row
-        cellA1 = colStr + '$' + r.totalRows;
-      } else {
-        cellA1 = colStr;
-      }
+      // HyperFormula has no `B2:B`, so a column-only endpoint gets a concrete row.
+      cellA1 = r.totalRows !== undefined ? colStr + '$' + (end === 'from' ? 1 : r.totalRows) : colStr;
     } else if (r.isWholeRow) {
       const rowStr = (node.row.relative ? '' : '$') + (r.rowIdx! + 1);
-      if (r.totalCols !== undefined) {
-        cellA1 = '$' + colIndexToLetter(r.totalCols - 1) + rowStr;
-      } else {
-        cellA1 = rowStr;
-      }
+      cellA1 = r.totalCols !== undefined ? '$' + colIndexToLetter(end === 'from' ? 0 : r.totalCols - 1) + rowStr : rowStr;
     } else {
       const colStr = (node.col.relative ? '' : '$') + colIndexToLetter(r.colIdx!);
       const rowStr = (node.row.relative ? '' : '$') + (r.rowIdx! + 1);
@@ -163,29 +166,38 @@ export function serializeA1(
     return r.sheetPrefix + cellA1;
   };
 
-  const range = (node: RangeRef, map: (n: FormulaNode) => string): string => {
+  /** One end of a range, resolved on the current sheet or on the sheet the range names. */
+  const endpoint = (node: CellRef, end: 'from' | 'to', target?: ReturnType<SheetRowColLookup>): string => {
+    const resolved = resolveRef(
+      node,
+      target?.idToRowIndex ?? idToRowIndex, target?.idToColIndex ?? idToColIndex,
+      sheetNameLookup, sheetRowColLookup,
+      target?.totalRows ?? totalRows, target?.totalCols ?? totalCols,
+    );
+    return resolved === '#REF!' ? '#REF!' : ref(node, resolved, end);
+  };
+
+  const range = (node: RangeRef): string => {
     if (node.from.sheet) {
       // Cross-sheet range: sheet name only on 'from' (e.g., Sheet!A1:B2), and the
       // 'to' endpoint resolves against the target sheet's lookups.
-      const fromStr = map(node.from);
+      const fromStr = endpoint(node.from, 'from');
       if (fromStr === '#REF!') return '#REF!';
-      const targetLookups = sheetRowColLookup ? sheetRowColLookup(node.from.sheet.id) : undefined;
-      const toRowLookup = targetLookups?.idToRowIndex ?? idToRowIndex;
-      const toColLookup = targetLookups?.idToColIndex ?? idToColIndex;
-      const toNoSheet: CellRef = { ...node.to, sheet: undefined };
-      const toTotalRows = targetLookups?.totalRows ?? totalRows;
-      const toTotalCols = targetLookups?.totalCols ?? totalCols;
-      const toStr = serializeNodeFmt(toNoSheet, ref, range, cellRow, cellCol, toRowLookup, toColLookup, sheetNameLookup, sheetRowColLookup, toTotalRows, toTotalCols);
+      const target = sheetRowColLookup ? sheetRowColLookup(node.from.sheet.id) : undefined;
+      const toStr = endpoint({ ...node.to, sheet: undefined }, 'to', target);
       if (toStr === '#REF!') return fromStr;
       return fromStr + ':' + toStr;
     }
-    const fromStr = map(node.from);
-    const toStr = map(node.to);
+    const fromStr = endpoint(node.from, 'from');
+    const toStr = endpoint(node.to, 'to');
     if (fromStr === '#REF!' || toStr === '#REF!') return '#REF!';
     return fromStr + ':' + toStr;
   };
 
-  return '=' + serializeNodeFmt(ast.body, ref, range, cellRow, cellCol, idToRowIndex, idToColIndex, sheetNameLookup, sheetRowColLookup, totalRows, totalCols);
+  // A reference that is not in a range is a single cell: which end it is does not matter.
+  const single = (node: CellRef, r: ResolvedRef) => ref(node, r, 'to');
+
+  return '=' + serializeNodeFmt(ast.body, single, range, cellRow, cellCol, idToRowIndex, idToColIndex, sheetNameLookup, sheetRowColLookup, totalRows, totalCols);
 }
 
 // ─── Serialize to R1C1 format ────────────────────────────────────────────────

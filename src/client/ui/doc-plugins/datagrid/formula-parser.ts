@@ -22,4 +22,5 @@ export { tokenize } from './formula-lexer';
 export { parseInternal } from './formula-parse';
 export { serialize, serializeA1, serializeR1C1 } from './formula-serialize';
 export { parseFormula } from './formula-universal';
+export type { FormulaNotation } from './formula-universal';
 export { mapFormulaNodes, extractCellRefs } from './formula-refs';
