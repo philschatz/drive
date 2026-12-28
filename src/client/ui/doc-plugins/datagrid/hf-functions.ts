@@ -787,6 +787,43 @@ class TextPlugin extends FunctionPlugin {
   }
 }
 
+// ---------------------------------------------------------------------------
+// SUMIF and its family: a blank cell as the criterion
+// ---------------------------------------------------------------------------
+
+/**
+ * SUMIF, COUNTIF, AVERAGEIF, SUMIFS, COUNTIFS, MINIFS and MAXIFS whose criterion
+ * points at an empty cell. Google Sheets matches nothing: 0, or `#DIV/0!` from
+ * AVERAGEIF (checked 2026-12-28). HyperFormula answers `#VALUE!` ("Incorrect
+ * criterion"), and one such cell makes every SUM over its column `#VALUE!` too.
+ * An empty text is a different criterion and is left alone: typed as `""` or
+ * read from a cell holding `=""`, it matches the blank cells, in both.
+ *
+ * All seven go through one method of HyperFormula's own plugin, which is handed
+ * what "nothing matched" comes to for the function. The method is not public
+ * API: after a HyperFormula bump, the "blank cell as the criterion" tests in
+ * datagrid.test.ts say whether it moved.
+ */
+function blankCriterionPlugin(): any {
+  const ConditionalAggregation = HyperFormula.getFunctionPlugin('SUMIF') as any;
+  if (!ConditionalAggregation) return undefined;
+  class BlankCriterionPlugin extends ConditionalAggregation {
+    computeConditionalAggregationFunction(valuesRange: any, conditionArgs: any[], functionName: string, nothingMatched: any, ...rest: any[]) {
+      // conditionArgs alternates: range, criterion, range, criterion, …
+      for (let i = 1; i < conditionArgs.length; i += 2) {
+        if (conditionArgs[i] === EmptyValue) return nothingMatched;
+      }
+      return super.computeConditionalAggregationFunction(valuesRange, conditionArgs, functionName, nothingMatched, ...rest);
+    }
+  }
+  // HyperFormula registers a function only from a method its plugin class
+  // declares itself, so the inherited ones (`sumif`, `countifs`, …) are restated.
+  for (const { method } of Object.values<any>(ConditionalAggregation.implementedFunctions)) {
+    (BlankCriterionPlugin.prototype as any)[method] = ConditionalAggregation.prototype[method];
+  }
+  return BlankCriterionPlugin;
+}
+
 export function addGoogleSheetsNamedExpressions(hf: HyperFormula) {
   hf.addNamedExpression('TRUE', '=TRUE()');
   hf.addNamedExpression('FALSE', '=FALSE()');
@@ -805,6 +842,9 @@ export function registerCustomFunctions() {
   HyperFormula.registerFunctionPlugin(SearchPlugin, { enGB: { SEARCH: 'SEARCH' } });
   try { HyperFormula.unregisterFunction('TEXT'); } catch { /* may be protected */ }
   HyperFormula.registerFunctionPlugin(TextPlugin, { enGB: { TEXT: 'TEXT' } });
+  // Takes over the built-in functions' ids; their translations are already loaded.
+  const BlankCriterionPlugin = blankCriterionPlugin();
+  if (BlankCriterionPlugin) HyperFormula.registerFunctionPlugin(BlankCriterionPlugin);
   HyperFormula.registerFunctionPlugin(DistributionPlugin, {
     enGB: {
       NORMAL: 'NORMAL', UNIFORM: 'UNIFORM', TRIANGULAR: 'TRIANGULAR', PERT: 'PERT', LOGNORMAL: 'LOGNORMAL',

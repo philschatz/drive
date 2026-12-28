@@ -963,6 +963,69 @@ describe('whole columns, whole rows and open-ended ranges in HyperFormula', () =
   });
 });
 
+// Every expected value here is what Google Sheets gave for this data on
+// 2026-12-28. A criterion that points at an empty cell matches nothing: not the
+// blank cells of the range (a typed "" does that), not its zeros. HyperFormula
+// alone answers `#VALUE!` (Incorrect criterion), which a SUM over the column
+// then inherits.
+describe('a blank cell as the criterion of SUMIF and its family', () => {
+  const HyperFormula = require('hyperformula').default;
+  const { registerCustomFunctions, hfConfig, addGoogleSheetsNamedExpressions } = require('./hf-functions');
+
+  /** A1:B4 hold key and value, C1 is empty, D1 is `=""`; `formulas` go in E1 onwards. */
+  function evaluate(formulas: string[]) {
+    registerCustomFunctions();
+    const hf = HyperFormula.buildFromSheets({
+      Sheet1: [
+        ['a', 1, null, '=""', ...formulas],
+        [null, 2],
+        [0, 4],
+        ['x', 8],
+      ],
+    }, hfConfig);
+    addGoogleSheetsNamedExpressions(hf);
+    const values = formulas.map((_, i) => {
+      const v = hf.getCellValue({ sheet: 0, row: 0, col: 4 + i });
+      return v && typeof v === 'object' ? (v as any).value : v;
+    });
+    hf.destroy();
+    return values;
+  }
+
+  it('matches nothing, so the sums and counts are 0', () => {
+    expect(evaluate([
+      '=SUMIF(A1:A4,C1,B1:B4)', '=SUMIF(B1:B4,C1)', '=COUNTIF(A1:A4,C1)', '=SUMIFS(B1:B4,A1:A4,C1)',
+      '=COUNTIFS(A1:A4,C1)', '=MAXIFS(B1:B4,A1:A4,C1)', '=MINIFS(B1:B4,A1:A4,C1)',
+    ])).toEqual([0, 0, 0, 0, 0, 0, 0]);
+  });
+
+  it('leaves AVERAGEIF nothing to average', () => {
+    expect(evaluate(['=AVERAGEIF(A1:A4,C1,B1:B4)'])).toEqual(['#DIV/0!']);
+  });
+
+  it('matches nothing when it is one criterion among several', () => {
+    expect(evaluate([
+      '=SUMIFS(B1:B4,A1:A4,"a",B1:B4,C1)', '=SUMIFS(B1:B4,A1:A4,C1,B1:B4,">0")', '=COUNTIFS(A1:A4,"a",B1:B4,C1)',
+    ])).toEqual([0, 0, 0]);
+  });
+
+  it('a column summed over such cells is a number, not #VALUE!', () => {
+    expect(evaluate(['=SUMIF(A1:A4,C1,B1:B4)', '=SUMIF(A1:A4,"x",B1:B4)', '=SUM(E1:F1)'])).toEqual([0, 8, 8]);
+  });
+
+  it('an empty text still matches the blank cells, typed or from a cell, and 0 the zeros', () => {
+    expect(evaluate([
+      '=SUMIF(A1:A4,"",B1:B4)', '=COUNTIF(A1:A4,"")', '=SUMIF(A1:A4,D1,B1:B4)', '=COUNTIF(A1:A4,D1)', '=SUMIF(A1:A4,0,B1:B4)',
+    ])).toEqual([2, 1, 2, 1, 4]);
+  });
+
+  it('leaves a criterion with a value alone', () => {
+    expect(evaluate([
+      '=SUMIF(A1:A4,"a",B1:B4)', '=COUNTIF(B1:B4,">1")', '=SUMIFS(B1:B4,A1:A4,"x",B1:B4,">1")', '=MAXIFS(B1:B4,A1:A4,"<>a")',
+    ])).toEqual([1, 3, 8, 8]);
+  });
+});
+
 describe('shortId', () => {
   it('returns a string of reasonable length', () => {
     const id = shortId();
