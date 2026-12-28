@@ -1,5 +1,5 @@
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
-import { PRESET_COLORS } from './format-presets';
+import { CONDITIONAL_FORMAT_ICON, PRESET_COLORS } from './format-presets';
 
 export type ColorTarget = 'text' | 'fill';
 
@@ -101,7 +101,7 @@ export function ColorSheet({
               data-testid="open-conditional-format"
               onClick={() => { onOpenChange(false); onOpenConditional(); }}
             >
-              <span className="material-symbols-outlined" style={{ fontSize: 20 }}>rule</span>
+              <span className="material-symbols-outlined" style={{ fontSize: 20 }}>{CONDITIONAL_FORMAT_ICON}</span>
               Conditional formatting…
             </button>
           )}

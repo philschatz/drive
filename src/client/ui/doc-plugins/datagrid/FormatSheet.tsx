@@ -1,5 +1,5 @@
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
-import { FONT_SIZES, NUMBER_FORMATS } from './format-presets';
+import { CONDITIONAL_FORMAT_ICON, FONT_SIZES, NUMBER_FORMATS } from './format-presets';
 import { toggleFormat } from './formatting';
 import type { DataGridCellFormat } from '../../../../shared/schemas/datagrid';
 import type { ColorTarget } from './ColorSheet';
@@ -207,7 +207,7 @@ export function FormatSheet({
             <md-icon slot="end" aria-hidden="true">chevron_right</md-icon>
           </md-list-item>
           <md-list-item type="button" onClick={() => { onOpenChange(false); onOpenConditional(); }}>
-            <md-icon slot="start">auto_awesome</md-icon>
+            <md-icon slot="start">{CONDITIONAL_FORMAT_ICON}</md-icon>
             <div slot="headline">Conditional formatting</div>
           </md-list-item>
           <md-list-item type="button" data-testid="dropdowns-row" onClick={() => { onOpenChange(false); onOpenDropdowns(); }}>

@@ -5,6 +5,13 @@
 // (keeps commands.ts unit-testable in a plain Node environment).
 // ============================================================
 
+/**
+ * The Material Symbols glyph for conditional formatting, wherever the feature
+ * is offered (the Format sheet's row, the colour sheet's link). One name here,
+ * so the two cannot drift apart again: they were `auto_awesome` and `rule`.
+ */
+export const CONDITIONAL_FORMAT_ICON = 'rule';
+
 export const FONT_FAMILIES = [
   'Arial', 'Courier New', 'Georgia', 'Helvetica', 'Times New Roman', 'Verdana',
   'Trebuchet MS', 'Comic Sans MS', 'Impact', 'Lucida Console',
