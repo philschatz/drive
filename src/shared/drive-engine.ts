@@ -106,6 +106,13 @@ const OPEN_DOCS_IN_BACKGROUND = true;
  */
 const DOC_LOAD_WAIT_MS = 20_000;
 
+/**
+ * A load starts once no cached answer has gone out for `CACHE_PAUSE_MS`, or
+ * after `CACHE_WAIT_MS` at most. See `cachedAnswersSent`.
+ */
+const CACHE_PAUSE_MS = 500;
+const CACHE_WAIT_MS = 5_000;
+
 /** How long a caller waits to hear that its change is on disk (see `whenStored`). */
 const CHANGE_STORE_WAIT_MS = 10_000;
 
@@ -366,6 +373,7 @@ export class EngineCore {
     const existing = this.docRegistry.get(docId);
     if (existing) return existing.handle;
     const r = this.getRepo();
+    await this.cachedAnswersSent();
     if (wait === 'unbounded') return await this.khRepo!.openDocument(docId);
     const signal = AbortSignal.timeout(DOC_LOAD_WAIT_MS);
     try {
@@ -377,6 +385,28 @@ export class EngineCore {
         throw new Error('Document is not available yet — it is still arriving, or its key has not reached this device.');
       }
       throw err;
+    }
+  }
+
+  private cacheReads = 0;
+  private cacheAnsweredAt = -Infinity;
+
+  /**
+   * Resolves once the cached answers are out; at once when none are being given.
+   *
+   * Automerge reads a document in one call that blocks the engine, 20 s for a
+   * large spreadsheet. A page asks for the document and its cached view
+   * together, and each answer leads to the next question (the sheet list, a
+   * sheet, the sheets its formulas read): a load started in between holds the
+   * view back until it is over.
+   */
+  private async cachedAnswersSent(): Promise<void> {
+    const start = performance.now();
+    for (;;) {
+      const now = performance.now();
+      if (this.cacheReads === 0 && now - this.cacheAnsweredAt >= CACHE_PAUSE_MS) return;
+      if (now - start >= CACHE_WAIT_MS) return;
+      await new Promise((resolve) => setTimeout(resolve, 25));
     }
   }
 
@@ -805,11 +835,17 @@ export class EngineCore {
       const cacheKey = queryCacheKey(docId, filter);
       let cached = this.queryResultCache.get(cacheKey);
       if (!cached) {
-        const idbCached = await this.host.kv.get<QueryCacheEntry>(cacheKey);
-        if (idbCached) { this.queryResultCache.set(cacheKey, idbCached); cached = idbCached; }
+        this.cacheReads++;
+        try {
+          const idbCached = await this.host.kv.get<QueryCacheEntry>(cacheKey);
+          if (idbCached) { this.queryResultCache.set(cacheKey, idbCached); cached = idbCached; }
+        } finally {
+          this.cacheReads--;
+        }
       }
       if (cached) {
         post({ type: 'query-result', subId, result: cached.result, heads: cached.heads, lastModified: cached.lastModified });
+        if (!this.docRegistry.has(docId)) this.cacheAnsweredAt = performance.now();
         // Record what this subscriber has now seen so the push that immediately
         // follows dedupes against it instead of repeating the same result.
         sub.lastJson = cached.json;

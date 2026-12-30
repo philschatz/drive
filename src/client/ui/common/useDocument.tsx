@@ -11,9 +11,10 @@ export type DocStatus = 'loading' | 'ready' | 'error';
  * readiness/unavailability but a truly-offline doc would otherwise leave the UI on
  * an infinite progress bar. We surface an "unavailable / retry" state instead. The
  * underlying openDoc promise keeps running, so a merely-slow (large) doc that
- * eventually resolves still flips to ready.
+ * eventually resolves still flips to ready. A large spreadsheet takes 20 s on a
+ * fast computer, so this has to leave a phone room.
  */
-const OPEN_DOC_TIMEOUT_MS = 30_000;
+const OPEN_DOC_TIMEOUT_MS = 60_000;
 
 export function useDocument(docId: string | undefined) {
   const [status, setStatus] = useState<DocStatus>('loading');

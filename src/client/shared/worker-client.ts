@@ -70,7 +70,9 @@ export interface WorkerClientOptions {
    * the excluded long-runners finishes well within it. The primary defence
    * against a *dead* worker is `fail()` (wired to onerror/onmessageerror), which
    * rejects everything immediately; this timeout only covers the rare lost-reply
-   * case. Set to 0 to disable. `open-doc` and `query` never carry a timeout — a
+   * case. As long as the page waits for a document (OPEN_DOC_TIMEOUT_MS): an edit
+   * made while a large one loads is answered only afterwards. Set to 0 to
+   * disable. `open-doc` and `query` never carry a timeout — a
    * large document can legitimately take a long time to load/decrypt.
    */
   requestTimeoutMs?: number;
@@ -127,7 +129,7 @@ export class WorkerClient {
 
   constructor(worker: WorkerLike, opts: WorkerClientOptions = {}) {
     this.worker = worker;
-    this.requestTimeoutMs = opts.requestTimeoutMs ?? 30_000;
+    this.requestTimeoutMs = opts.requestTimeoutMs ?? 60_000;
 
     this.workerReady = new Promise<void>((resolve, reject) => {
       this.resolveRepoReady = resolve;

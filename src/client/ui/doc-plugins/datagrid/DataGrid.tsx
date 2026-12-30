@@ -443,6 +443,13 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
       else if (!existing) { d.sheets[sid].cells[cellKey] = { value: stored }; }
       else if (existing.value !== stored) { existing.value = stored; }
     }, sid, cellKey, stored);
+    // Shown at once: while a large document opens, the grid is there from the
+    // cache and the engine answers only once it has read the document.
+    const shown = activeSheetRef.current?.cells;
+    if (shown) {
+      if (stored === '') delete shown[cellKey];
+      else shown[cellKey] = { ...shown[cellKey], value: stored };
+    }
     editedSheetsRef.current.add(sid);
     // Send to HF worker for immediate formula re-evaluation
     hfBridgeRef.current?.setCellContents(sid, rowId, colId, stored);
