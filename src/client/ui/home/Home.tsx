@@ -18,6 +18,7 @@ import { relativeTime } from '../../../shared/relative-time';
 import { settingSet, settingSetSync } from '../../shared/idb-storage';
 import { allImporters, acceptFor, extensionList, importFiles, filesFromDrop } from './importers';
 import { useFileDrop } from '../common/use-file-drop';
+import { DropOverlay } from '../common/DropOverlay';
 import { useInstallNudge } from './install-nudge';
 import { createLogger } from '../../../shared/logger';
 
@@ -421,19 +422,11 @@ export function Home({ path }: { path?: string }) {
         onImport={pickFiles}
       />
 
-      {/* Shown while files are dragged over the page. It takes no pointer
-          events: the window listeners in useFileDrop do the work. */}
       {dragging && (
-        <div
-          data-testid="drop-overlay"
-          className="fixed inset-0 z-50 pointer-events-none bg-background/80 backdrop-blur-sm p-4"
-        >
-          <div className="h-full w-full rounded-3xl border-2 border-dashed border-primary flex flex-col items-center justify-center gap-2 text-center px-6">
-            <span className="material-symbols-outlined text-primary" style={{ fontSize: 48 }}>upload_file</span>
-            <p className="md-title-medium">{importStatus ? 'Wait for the current import to finish' : 'Drop to import'}</p>
-            <p className="md-body-medium text-muted-foreground">{extensionList(importers)}</p>
-          </div>
-        </div>
+        <DropOverlay
+          title={importStatus ? 'Wait for the current import to finish' : 'Drop to import'}
+          detail={extensionList(importers)}
+        />
       )}
 
       <RenameSheet

@@ -70,6 +70,8 @@ export type MainToWorker =
   // New worker-owned doc API
   | { type: 'create-doc'; id: number; initialJson: any; metadata?: Record<string, any> }
   | { type: 'update-doc'; id: number; docId: string; fnSource: string; args: unknown[] }
+  // Make the document match parsed JSON as one change, writing only what differs (shared/apply-json.ts).
+  | { type: 'replace-doc'; id: number; docId: string; json: Record<string, unknown> }
   // `spansPath` = also deliver the rich-text spans (marks + block markers) of
   // the Peritext field at that path with every result — the jq projection only
   // carries the flat text, so rich-text editors need this side channel.

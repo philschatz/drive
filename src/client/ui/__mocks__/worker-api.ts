@@ -349,6 +349,13 @@ export function updateDoc(
   return Promise.resolve();
 }
 
+export function replaceDoc(docId: string, json: Doc): Promise<void> {
+  docs.set(docId, JSON.parse(JSON.stringify(json)));
+  bumpVersion(docId);
+  __notify(docId);
+  return Promise.resolve();
+}
+
 // --- Benign stubs for the rest of the surface ------------------------------
 // Async getters resolve empty; on*/subscribe* return a no-op unsubscribe;
 // use* hooks return stable constants; access resolves to 'admin' so canEdit.

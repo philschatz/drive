@@ -21,7 +21,7 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'preact/hooks';
 import {
   openDoc, subscribeQuery, updateDoc, richText, getDocHistory, debugGetVersionPatches,
-  setDocVersion, restoreDocToVersion, type MarkerField,
+  setDocVersion, restoreDocToVersion, replaceDoc, type MarkerField,
 } from '../worker-api';
 import {
   flatTextEditOps, flatTextFromSpans, markersFromSpans,
@@ -33,6 +33,9 @@ import type { DocumentHistory } from '../common/useDocumentHistory';
 import { validateDocument } from '../../../shared/schemas';
 import { useAccess } from '../common/useAccess';
 import { useConfirm } from '../common/ConfirmSheet';
+import { useFileDrop } from '../common/use-file-drop';
+import { DropOverlay } from '../common/DropOverlay';
+import { showError, showToast } from '@/components/ui/toast';
 import { sourcePath } from '../common/doc-urls';
 import { hashHistory } from '../hash-history';
 import { Progress } from '@/components/ui/progress';
@@ -52,6 +55,10 @@ import { createLogger } from '../../../shared/logger';
 const log = createLogger('source');
 
 const EMPTY_SET: Set<string> = new Set();
+
+/** Every key and array item in a document: a rough size, to compare two by. */
+const countKeys = (v: unknown): number =>
+  v && typeof v === 'object' ? Object.values(v).reduce((n: number, x) => n + 1 + countKeys(x), 0) : 0;
 
 /** The path chips above the level: where you are, and every way back up. */
 function Breadcrumb({ path, onNavigate }: { path: Path; onNavigate: (p: Path) => void }) {
@@ -359,6 +366,49 @@ export function SourceViewer({ docId, rest, readOnly }: { docId?: string; rest?:
     URL.revokeObjectURL(url);
   }, [snapshot, docName]);
 
+  // ── Replace from a dropped JSON file ─────────────────────────────────────
+  // The file is read asynchronously, so what it is compared with, and whether
+  // it may be written, are read from here afterwards.
+  const liveRef = useRef({ snapshot, editable, docName });
+  liveRef.current = { snapshot, editable, docName };
+
+  const replaceFromFiles = useCallback(async (files: File[]) => {
+    if (!docId) return;
+    if (files.length !== 1) { showError('Drop one JSON file to replace this document.'); return; }
+    const [file] = files;
+    let json: any;
+    try {
+      json = JSON.parse(await file.text());
+    } catch (err: any) {
+      showError(`${file.name} is not readable as JSON: ${err?.message ?? err}`);
+      return;
+    }
+    if (!json || typeof json !== 'object' || Array.isArray(json)) {
+      showError(`${file.name} is not a document: expected a JSON object.`);
+      return;
+    }
+    const { snapshot, editable, docName } = liveRef.current;
+    if (!snapshot || !editable) { showError('This document cannot be edited right now.'); return; }
+
+    const from = snapshot['@type'];
+    const to = json['@type'];
+    const question = [
+      `Replace "${docName}" with ${file.name}?`,
+      `Keys: ${countKeys(snapshot)} now, ${countKeys(json)} in the file.`,
+      ...(from !== to ? [`The type changes from ${from ?? 'none'} to ${to ?? 'none'}.`] : []),
+      'The current version stays in the history.',
+    ].join('\n');
+    if (!window.confirm(question)) return;
+    try {
+      await replaceDoc(docId, json);
+      showToast(`Replaced with ${file.name}`);
+    } catch (err: any) {
+      showError(`The document was not replaced: ${err?.message ?? err}`);
+    }
+  }, [docId]);
+
+  const dragging = useFileDrop(dt => { void replaceFromFiles(Array.from(dt.files ?? [])); });
+
   // ── History adapter ──────────────────────────────────────────────────────
   // Not `useDocumentHistory`: this view always tracks a version, whether or not
   // the sheet is open, because the operations list needs one to show.
@@ -553,6 +603,13 @@ export function SourceViewer({ docId, rest, readOnly }: { docId?: string; rest?:
         onClose={history.toggleHistory}
         onNavigate={(path) => { setHistoryOpen(false); navigate(path); }}
       />
+
+      {dragging && (
+        <DropOverlay
+          title={editable ? 'Drop to replace this document' : 'This document cannot be edited right now'}
+          detail={editable ? 'One .json file' : undefined}
+        />
+      )}
 
       {confirmSheet}
     </>

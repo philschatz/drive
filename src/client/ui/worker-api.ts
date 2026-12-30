@@ -784,6 +784,15 @@ export function updateDoc(
   return request('update-doc', { docId, fnSource: fn.toString(), args: serializedArgs });
 }
 
+/**
+ * Make the document match `json` as one change, writing only what differs, so
+ * the history and concurrent edits of everything else survive. What `json`
+ * leaves out is deleted.
+ */
+export function replaceDoc(docId: string, json: Record<string, unknown>): Promise<void> {
+  return request('replace-doc', { docId, json });
+}
+
 // ── Rich-text cursors ───────────────────────────────────────────────────────
 
 /**

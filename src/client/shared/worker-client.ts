@@ -53,7 +53,7 @@ const NO_TIMEOUT_TYPES = new Set<string>([
   'export-legacy-backup',
   // Rewrites the whole document as one change; a big spreadsheet takes a while,
   // and giving up here would report a failure the worker then goes on to finish.
-  'restore-doc-to-version', 'restore-doc-to-heads',
+  'restore-doc-to-version', 'restore-doc-to-heads', 'replace-doc',
 ]);
 
 /** What the engine reported when it found old-format keyhive state. */

@@ -18,6 +18,7 @@ import { buildHistoryIndex, headsKeyOf, type HistoryIndex } from './history-inde
 import { describeVersionChanges } from './version-changes';
 import { deepAssign } from './deep-assign';
 import { syncToTarget } from './sync-to-target';
+import { applyJson } from './apply-json';
 import { validateDocument, markerFieldsFor, type MarkerField, DRIVE_SETTINGS_TYPE } from './schemas';
 import { KeyhiveOps, bytesToBase64, base64ToBytes, errMsg } from './keyhive-ops';
 import { LRU } from './lru-cache';
@@ -1647,6 +1648,22 @@ export class EngineCore {
         };
         await this.applyDocChange(msg.docId, applyFn, handle);
       }, '[engine] update-doc failed:');
+      return;
+    }
+
+    if (msg.type === 'replace-doc') {
+      await this.respond(msg.id, async () => {
+        const handle = await this.getOrLoadHandle(msg.docId);
+        const from = handle.doc()?.['@type'];
+        const to = msg.json['@type'];
+        // The settings check validates a change against the type it RESULTS in,
+        // so it would let the settings document become an ordinary one, and the
+        // friends and device names in it be lost.
+        if (from !== to && (from === DRIVE_SETTINGS_TYPE || to === DRIVE_SETTINGS_TYPE)) {
+          throw new Error(`A document cannot be changed to or from ${DRIVE_SETTINGS_TYPE}`);
+        }
+        await this.applyDocChange(msg.docId, (d: any) => applyJson(this.Automerge, d, msg.json), handle);
+      }, 'replace-doc failed:');
       return;
     }
 

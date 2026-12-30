@@ -92,7 +92,7 @@ describe('WorkerClient: reset-required (old-format keyhive state)', () => {
 });
 
 describe('WorkerClient lifecycle', () => {
-  it.each(['restore-doc-to-version', 'restore-doc-to-heads'])('%s may outlast the request timeout; other requests may not', async (type) => {
+  it.each(['restore-doc-to-version', 'restore-doc-to-heads', 'replace-doc'])('%s may outlast the request timeout; other requests may not', async (type) => {
     jest.useFakeTimers();
     try {
       const worker = new FakeWorker();
