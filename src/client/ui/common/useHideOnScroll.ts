@@ -27,12 +27,16 @@ export function nextChromeState(prev: boolean, acc: number, scrollTop: number, t
  * sheet's content never moves the chrome behind it.
  *
  * @param target Optional specific scroller to watch instead.
- * @param enabled Set false to freeze the current state (e.g. in a modal mode).
+ * @param enabled False shows the chrome and ignores scrolling (e.g. in a modal
+ *   mode, so that leaving it starts with the chrome in place).
  */
 export function useHideOnScroll(target?: RefObject<HTMLElement> | null, enabled = true): boolean {
   const [hidden, setHidden] = useState(false);
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled) {
+      setHidden(false);
+      return;
+    }
 
     // Per-scroller bookkeeping: several elements (and the window) can scroll,
     // and horizontal-only scrollers must not disturb the vertical tracking.

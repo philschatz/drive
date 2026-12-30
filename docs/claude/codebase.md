@@ -60,6 +60,10 @@ Each top-level directory under `src/` is one program or one runtime, and the bou
 - `null` means that nothing more is on its way, so the values on screen are final. The worker handles every message inside `reporting()`, which decides that, also when the handler throws.
 - The count goes through a store and not through DataGrid state: the grid would draw every row again ten times a second.
 
+**DataGrid touch menus.** iOS Safari sends no `contextmenu` event for a held touch. `useTouchContextMenu` sends one after 550 ms, so a cell's or header's `onContextMenu` is the one place that opens a menu. Do not rely on Radix's own hold timer: it opens the menu without telling the cell, and the menu is empty.
+
+- The bottom bar opens while the mouse is still down and may cover the pressed cell, so its `click` can go missing. What a press on a cell does belongs in the document's `mouseup` handler (`cellDragRef`), not in `onClick`.
+
 **DataGrid charts.** A sheet may hold `charts` (`DataGridChart` in `schemas/datagrid.ts`). The only type is `stackedBar`, drawn as horizontal bars by `StackedBarChart.tsx`.
 
 - A chart is never drawn over the grid. Its anchor cell shows an icon, and a plain click or tap on that cell opens `ChartPanel`. This was decided with Phil: do not add floating charts, or dragging to move or resize one.

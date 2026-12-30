@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, useMemo } from 'preact/hooks';
+import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'preact/hooks';
 import { updateDoc, getWorkerPeerId, getWorkerUserGroupId } from '../../worker-api';
 import { peerColor, useFocusPath, usePresence } from '../../common/presence';
 import { DocumentTitleBar } from '../../common/DocumentTitleBar';
@@ -26,6 +26,7 @@ import { buildFormatCache, buildIndexMaps, formatDisplayValue, showsAccountingSy
 import type { CellRefInfo } from './formatting';
 import type { DataGridCellFormat, DataGridChart } from '../../../../shared/schemas/datagrid';
 import { SheetTabsBar } from './SheetTabsBar';
+import { useTouchContextMenu } from './useTouchContextMenu';
 import { CalcProgress } from './CalcProgress';
 import { createProgressStore } from './hf-progress';
 import { appendLinesChange, effectiveFrozenCount } from './sheet-actions';
@@ -127,7 +128,10 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
   const lastClickedColRef = useRef<number | null>(null);
   const dragRef = useRef<{ type: 'row' | 'col'; indices: number[] } | null>(null);
   const justDraggedRef = useRef(false);
-  const cellDragRef = useRef<{ anchor: [number, number] } | null>(null);
+  /** The mouse is down on a cell. `chartIds`: letting go without a drag shows these charts. */
+  const cellDragRef = useRef<{ anchor: [number, number]; chartIds?: string[] } | null>(null);
+  /** The bottom bar opened under a pressed mouse: bring the cell above it on release. */
+  const revealOnReleaseRef = useRef<(() => void) | null>(null);
   /** Touch drag that started inside the selection — resizes it (see the
    * touch-action CSS on .selected/.in-range cells). */
   const touchSelRef = useRef<{ pointerId: number; startX: number; startY: number; startCell: [number, number]; active: boolean } | null>(null);
@@ -498,7 +502,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
 
   // `bottomInset`: part of the container covered by something else (the history
   // sheet), which a cell must clear to count as visible.
-  const scrollCellIntoView = useCallback((col: number, row: number, opts?: { bottomInset?: number }) => {
+  const scrollCellIntoView = useCallback((col: number, row: number, opts?: { bottomInset?: number; verticalOnly?: boolean }) => {
     const el = tableRef.current;
     if (!el) return;
     const inset = opts?.bottomInset ?? 0;
@@ -506,8 +510,8 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
     // Vertical: account for sticky header + frozen rows
     const stickyTop = headerHeight + rowOffsets[frozenRowCount];
 
-    const cellTop = rowOffsets[row] ?? 0;
-    const cellBottom = rowOffsets[row + 1] ?? cellTop + ROW_HEIGHT;
+    const cellTop = headerHeight + (rowOffsets[row] ?? 0);
+    const cellBottom = rowOffsets[row + 1] !== undefined ? headerHeight + rowOffsets[row + 1] : cellTop + ROW_HEIGHT;
     const visibleTop = el.scrollTop + stickyTop;
     const visibleBottom = el.scrollTop + el.clientHeight - inset;
 
@@ -516,6 +520,8 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
     } else if (cellBottom > visibleBottom) {
       el.scrollTop = cellBottom - (el.clientHeight - inset);
     }
+
+    if (opts?.verticalOnly) return;
 
     // Horizontal: account for sticky row header + frozen columns
     const ROW_HEADER_WIDTH = 48;
@@ -985,6 +991,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
       if (isNaN(col) || isNaN(row)) return;
       const anchor = cellDragRef.current.anchor;
       if (col !== anchor[0] || row !== anchor[1]) {
+        cellDragRef.current.chartIds = undefined;
         setSelectionAnchor(anchor);
         setSelectedCell([col, row]);
       } else {
@@ -993,7 +1000,11 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
       }
     };
     const onMouseUp = () => {
+      const chartIds = cellDragRef.current?.chartIds;
       cellDragRef.current = null;
+      revealOnReleaseRef.current?.();
+      revealOnReleaseRef.current = null;
+      if (chartIds) setChartUi({ kind: 'view', chartIds });
     };
     document.addEventListener('mousemove', onMouseMove);
     document.addEventListener('mouseup', onMouseUp);
@@ -1395,6 +1406,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
   executePasteRef.current = commands.executePaste;
 
   const gridMounted = !!rawDoc && columnDefs.length > 0;
+  useTouchContextMenu(tableRef, gridMounted);
 
   // Native paste event listener — the preferred source, because it carries
   // clipboardData synchronously and needs no clipboard-read permission.
@@ -1452,7 +1464,20 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
 
   // Scroll-direction chrome hiding (overview mode only): scrolling down hides
   // the top bar and sheet tabs, scrolling up reveals them.
-  const chromeHidden = useHideOnScroll(tableRef, gridMounted) && !focusMode;
+  const chromeHidden = useHideOnScroll(tableRef, gridMounted && !focusMode) && !focusMode;
+
+  // The bottom bar is taller than the sheet tabs it replaces, so it opens over a
+  // cell in the lowest strip of the grid: scroll that cell above it. Not while
+  // the mouse is down, or the next move would select the row now under it.
+  useLayoutEffect(() => {
+    if (!selectedCell) return;
+    const [col, row] = selectedCell;
+    const reveal = () => { if (row >= frozenRowCount) scrollCellIntoView(col, row, { verticalOnly: true }); };
+    if (cellDragRef.current) revealOnReleaseRef.current = reveal;
+    else reveal();
+    // Only when the bar opens: later, the user may have scrolled away on purpose.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusMode]);
 
   // Effective selection rectangle (single cell = 1×1) — drives the corner
   // decorations and the inside-the-selection touch-resize gesture.
@@ -1766,18 +1791,13 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
                                                     tableRef.current?.focus();
                                                   } else {
                                                     selectCell(ci, ri);
-                                                    cellDragRef.current = { anchor: [ci, ri] };
+                                                    // A plain press on a chart's cell shows the chart when
+                                                    // the mouse is let go, wherever that is: not from a
+                                                    // click, which never comes when the bottom bar has
+                                                    // opened over the cell meanwhile.
+                                                    cellDragRef.current = { anchor: [ci, ri], chartIds: e.ctrlKey || e.metaKey ? undefined : cellCharts };
                                                   }
                                                 }}
-                                                // A plain click on a chart's cell shows the chart (the
-                                                // mousedown before it selected the cell). Extending a
-                                                // selection does not, nor does a click into the cell
-                                                // while it is being edited, or on its fill handle.
-                                                onClick={cellCharts ? (e: any) => {
-                                                  if (e.button !== 0 || e.shiftKey || e.ctrlKey || e.metaKey) return;
-                                                  if (isEditing || isMultiSelect || e.target?.closest?.('.autofill-handle')) return;
-                                                  setChartUi({ kind: 'view', chartIds: cellCharts });
-                                                } : undefined}
                                                 onDblClick={() => {
                                                   startEditing(ci, ri);
                                                   pendingEditorFocusRef.current = true;
@@ -1842,6 +1862,8 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
                                                   if (touchSelRef.current?.pointerId === e.pointerId) touchSelRef.current = null;
                                                 }}
                                                 onContextMenu={() => {
+                                                  // A held touch: letting go must not collapse the selection.
+                                                  touchSelRef.current = null;
                                                   if (!isSelected && !inRange) selectCell(ci, ri);
                                                   setContextMenu({ type: 'cell', indices: [] });
                                                 }}

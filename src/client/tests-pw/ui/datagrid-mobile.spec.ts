@@ -522,8 +522,70 @@ test.describe('DataGrid mobile', () => {
       await format.click();
       await expect(page.getByTestId('format-sheet')).toBeVisible();
       await expect(cell(0, 0)).toHaveText('typed');
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('format-sheet')).toBeHidden();
     } finally {
       await page.setViewportSize({ width: 390, height: 844 });
     }
+  });
+
+  test('without a contextmenu event, as on an iPhone, holding a cell or a header opens its menu', async () => {
+    test.setTimeout(45_000);
+    const page = app.page;
+    const done = page.getByTestId('focus-top-bar').getByRole('button', { name: 'Done' });
+    if (await done.isVisible()) await done.click();
+    await page.getByRole('button', { name: 'Add sheet' }).click();
+    await page.evaluate(() => window.addEventListener('contextmenu', e => {
+      if (!e.isTrusted) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    }, true));
+
+    const cdp = await page.context().newCDPSession(page);
+    const hold = async (target: ReturnType<typeof cell>, ms = 1000) => {
+      const box = (await target.boundingBox())!;
+      const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+      await page.waitForTimeout(ms);
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await page.waitForTimeout(300);
+    };
+    const item = (name: string) => page.getByRole('menuitem', { name });
+    const centre = async (target: ReturnType<typeof cell>) => {
+      const b = (await target.boundingBox())!;
+      return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+    };
+    const editor = page.locator('.bottom-editor-cm .cm-content');
+    for (const [row, text] of [[0, 'one'], [1, 'two']] as const) {
+      await cell(0, row).click();
+      await editor.click();
+      await editor.pressSequentially(text);
+      await editor.press('Enter');
+      await expect(cell(0, row)).toHaveText(text);
+    }
+
+    // Highlight A1:A2 by touch, then hold it: the menu is for both cells, also after letting go.
+    await cell(0, 0).click();
+    await touchDrag(page, await centre(cell(0, 0)), await centre(cell(0, 1)));
+    await expect(cell(0, 1)).toHaveClass(/in-range/);
+    await hold(cell(0, 0));
+    await expect(item('Cut')).toBeVisible();
+    await expect(item('Paste')).toBeVisible();
+    await expect(cell(0, 1)).toHaveClass(/in-range/);
+    await item('Copy').tap();
+    await expect(item('Copy')).toHaveCount(0);
+
+    // Hold a cell that is not selected, and paste there.
+    await hold(cell(1, 3));
+    await item('Paste').tap();
+    await expect(cell(1, 3)).toHaveText('one');
+    await expect(cell(1, 4)).toHaveText('two');
+
+    // A header has its own menu, and the cells' menu stays shut.
+    await hold(page.locator('.datagrid-row-header').filter({ hasText: /^3$/ }));
+    await expect(page.getByTestId('header-menu-row')).toBeVisible();
+    await expect(page.getByRole('menu').filter({ hasNot: page.locator('md-menu-item') }).and(page.locator('[data-radix-menu-content]'))).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await cdp.detach();
   });
 });

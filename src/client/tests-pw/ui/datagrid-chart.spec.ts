@@ -36,6 +36,42 @@ async function importWorkbook(app: App): Promise<void> {
 // The chart is on K20 of the first sheet.
 const CHART_CELL: [number, number] = [10, 19];
 
+/**
+ * The chart's cell just above the sheet tabs, where the taller bottom bar opens
+ * over it as soon as it is pressed.
+ */
+async function chartCellAtTheBottom(app: App): Promise<{ x: number; y: number }> {
+  const page = app.page;
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('chart-panel')).toBeHidden();
+  const done = page.getByTestId('focus-top-bar').getByRole('button', { name: 'Done' });
+  if (await done.isVisible()) await done.click();
+  const cell = page.locator(`td.datagrid-cell[data-cell-col="${CHART_CELL[0]}"][data-cell-row="${CHART_CELL[1]}"]`);
+  await page.locator('.datagrid-container').evaluate(el => { el.scrollTop = 0; });
+  const box = (await cell.boundingBox())!;
+  const tabs = (await page.getByTestId('sheet-tabs-bar').boundingBox())!;
+  await page.setViewportSize({ width: page.viewportSize()!.width, height: Math.ceil(box.y + box.height + tabs.height + 14) });
+  const at = (await cell.boundingBox())!;
+  return { x: at.x + at.width / 2, y: at.y + at.height / 2 };
+}
+
+/** The chart opened, and its cell is above the bar; back in the overview, the tabs are there. */
+async function expectChartAndCellInView(app: App): Promise<void> {
+  const page = app.page;
+  await expect(page.getByTestId('chart-panel')).toBeVisible();
+  await page.waitForTimeout(600);
+  await expect(page.getByTestId('chart-panel')).toBeVisible();     // no late click closed it
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('chart-panel')).toBeHidden();
+  const cell = page.locator('td.datagrid-cell.selected');
+  await expect(cell).toHaveAttribute('data-cell-row', String(CHART_CELL[1]));
+  const box = (await cell.boundingBox())!;
+  const bar = (await page.getByTestId('bottom-editor-bar').boundingBox())!;
+  expect(box.y + box.height).toBeLessThanOrEqual(bar.y + 3);     // give or take the lines between rows
+  await page.getByTestId('focus-top-bar').getByRole('button', { name: 'Done' }).click();
+  await expect(page.getByTestId('sheet-tabs-bar')).toBeInViewport({ ratio: 0.9 });
+}
+
 test.describe('DataGrid charts', () => {
   let app: App;
 
@@ -240,6 +276,15 @@ test.describe('DataGrid charts', () => {
     await expect(legend()).toHaveText(['Food', 'Rent', 'Refunds', 'Travel'], { timeout: 30_000 });
     await app.page.keyboard.press('Escape');
   });
+
+  test('a click on its cell at the bottom of the grid, which the bottom bar covers', async () => {
+    const { x, y } = await chartCellAtTheBottom(app);
+    await app.page.mouse.move(x, y);
+    await app.page.mouse.down();
+    await expect(app.page.getByTestId('bottom-editor-bar')).toBeVisible();
+    await app.page.mouse.up();
+    await expectChartAndCellInView(app);
+  });
 });
 
 test.describe('DataGrid charts, by touch', () => {
@@ -295,5 +340,11 @@ test.describe('DataGrid charts, by touch', () => {
     await expect(panel()).toBeVisible();
     await app.page.waitForTimeout(600);
     await expect(panel()).toBeVisible();     // no late click closed it through the backdrop
+  });
+
+  test('a tap on its cell at the bottom of the grid, which the bottom bar covers', async () => {
+    const { x, y } = await chartCellAtTheBottom(app);
+    await app.page.touchscreen.tap(x, y);
+    await expectChartAndCellInView(app);
   });
 });
