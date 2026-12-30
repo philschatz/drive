@@ -1,3 +1,5 @@
+import { useEffect, useRef } from 'preact/hooks';
+
 export interface SheetTabInfo {
   id: string;
   name: string;
@@ -6,9 +8,10 @@ export interface SheetTabInfo {
 
 /**
  * Overview-mode bottom bar managing spreadsheets: a hamburger opening the
- * all-sheets list, an add-sheet button, and horizontally scrollable tabs.
- * The active tab is a highlighted pill with a dropdown arrow that opens the
- * sheet-options sheet (rename / hide / move / freeze).
+ * all-sheets list, the sheets' tabs, and an add-sheet button. Tabs that do not
+ * fit scroll sideways between the two buttons, which stay on screen.
+ * The active tab has the bar's own background and a dropdown arrow that opens
+ * the sheet-options sheet (rename / hide / move / freeze).
  */
 export function SheetTabsBar({
   sheets,
@@ -35,38 +38,33 @@ export function SheetTabsBar({
 }) {
   const visibleSheets = sheets.filter(s => !s.hidden);
 
+  // The active tab may be out of view: picked from the list, or just added.
+  const activeTabRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    activeTabRef.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }, [currentSheetId, visibleSheets.length]);
+
   return (
-    <div className="sheet-tabs-bar items-center" data-testid="sheet-tabs-bar">
+    <div className="sheet-tabs-bar" data-testid="sheet-tabs-bar">
       <button
         className="inline-flex items-center justify-center h-10 w-10 rounded-full state-layer shrink-0"
         aria-label="All sheets"
         title="All sheets"
         onClick={onOpenList}
       >
-        <span className="material-symbols-outlined" style={{ fontSize: 20 }}>menu</span>
+        <span className="material-symbols-outlined" style={{ fontSize: 22 }}>menu</span>
       </button>
-      {!readOnly && (
-        <button
-          className="inline-flex items-center justify-center h-10 w-10 rounded-full state-layer shrink-0"
-          aria-label="Add sheet"
-          title="Add sheet"
-          onClick={onAdd}
-        >
-          <span className="material-symbols-outlined" style={{ fontSize: 20 }}>add</span>
-        </button>
-      )}
-      <div className="sheet-tabs-scroll items-center gap-1 px-1">
+      <div className="sheet-tabs-scroll">
         {visibleSheets.map(sheet => {
           const isActive = sheet.id === currentSheetId;
           return (
             <button
               key={sheet.id}
+              ref={isActive ? activeTabRef : undefined}
+              aria-current={isActive ? 'true' : undefined}
               data-sheet-tab={sheet.id}
               data-mark={diffSheets?.get(sheet.id)}
-              className={
-                'inline-flex items-center gap-0.5 rounded-full px-3 h-8 whitespace-nowrap md-label-large state-layer shrink-0' +
-                (isActive ? ' bg-secondary-container text-on-secondary-container font-semibold' : '')
-              }
+              className="sheet-tab md-label-large state-layer"
               onClick={() => (isActive ? !readOnly && onOpenOptions(sheet.id) : onSelect(sheet.id))}
             >
               {sheet.name}
@@ -77,6 +75,16 @@ export function SheetTabsBar({
           );
         })}
       </div>
+      {!readOnly && (
+        <button
+          className="inline-flex items-center justify-center h-10 w-10 rounded-full state-layer shrink-0"
+          aria-label="Add sheet"
+          title="Add sheet"
+          onClick={onAdd}
+        >
+          <span className="material-symbols-outlined" style={{ fontSize: 22 }}>add</span>
+        </button>
+      )}
     </div>
   );
 }

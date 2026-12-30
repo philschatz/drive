@@ -97,6 +97,7 @@ export function BottomEditorBar({
   previewValue,
   resolveCommand,
   onOpenColor,
+  onOpenFormat,
   currentFormat,
   onInsertFormula,
   aggregates,
@@ -121,6 +122,8 @@ export function BottomEditorBar({
   resolveCommand: (id: string) => ResolvedEntry & { kind: 'command' };
   /** Open the colour picker for text or fill (absent when read-only). */
   onOpenColor?: (target: 'text' | 'fill') => void;
+  /** Open the text-formatting sheet (absent when read-only). */
+  onOpenFormat?: () => void;
   /** Resolved format of the selected cell — drives the toggle/colour previews. */
   currentFormat?: DataGridCellFormat;
   onInsertFormula: () => void;
@@ -208,78 +211,93 @@ export function BottomEditorBar({
       </div>
       )}
 
-      {/* Row 2 — formula char strip while the editor is focused, quick actions otherwise */}
-      {formulaFocused && !readOnly ? (
-        <div className="flex items-stretch overflow-x-auto border-t border-outline-variant" data-testid="formula-char-strip">
-          {FORMULA_CHARS.map(ch => (
+      {/* Row 2 — formula char strip while the editor is focused, quick actions
+          otherwise. Either scrolls; the formatting button beside them stays on
+          screen. It is one element for both, because pressing it blurs the
+          editor, which swaps the strip before the click arrives. */}
+      <div className="flex items-center border-t border-outline-variant">
+        {formulaFocused && !readOnly ? (
+          <div className="flex items-stretch overflow-x-auto flex-1 min-w-0" data-testid="formula-char-strip">
+            {FORMULA_CHARS.map(ch => (
+              <button
+                key={ch}
+                aria-label={`Insert ${ch}`}
+                // Same touch target and glyph size as the app-bar icon buttons.
+                className="flex-1 min-w-10 h-12 state-layer font-mono text-on-surface leading-none"
+                style={{ fontSize: 22 }}
+                // preventDefault keeps focus (and the on-screen keyboard) in the editor
+                onPointerDown={(e: any) => e.preventDefault()}
+                onMouseDown={(e: any) => e.preventDefault()}
+                onClick={() => apiRef.current?.insertText(ch)}
+              >
+                {ch}
+              </button>
+            ))}
+          </div>
+        ) : (
+          <div className="flex items-center gap-0.5 px-1 overflow-x-auto flex-1 min-w-0" data-testid="quick-actions-row">
+            <QuickActionButton entry={resolveCommand('toggle-bold')} />
+            <QuickActionButton entry={resolveCommand('toggle-strikethrough')} />
+            {onOpenColor && (
+              <ColorQuickButton
+                icon="format_color_text"
+                label="Text color"
+                color={currentFormat?.textColor}
+                fallback="var(--md-sys-color-on-surface)"
+                onClick={() => onOpenColor('text')}
+              />
+            )}
+            {/* Alignment dropdown — shows the current alignment's icon */}
             <button
-              key={ch}
-              aria-label={`Insert ${ch}`}
-              // Same touch target and glyph size as the app-bar icon buttons.
-              className="flex-1 min-w-10 h-12 state-layer font-mono text-on-surface leading-none"
-              style={{ fontSize: 22 }}
-              // preventDefault keeps focus (and the on-screen keyboard) in the editor
-              onPointerDown={(e: any) => e.preventDefault()}
-              onMouseDown={(e: any) => e.preventDefault()}
-              onClick={() => apiRef.current?.insertText(ch)}
+              ref={alignBtnRef}
+              aria-label="Alignment"
+              title="Alignment"
+              disabled={!align.isEnabled}
+              className="inline-flex items-center justify-center h-10 w-10 rounded-full state-layer shrink-0 disabled:opacity-30"
+              onClick={() => {
+                const menu = alignMenuRef.current;
+                if (!menu) return;
+                menu.anchorElement = alignBtnRef.current;
+                menu.open = !menu.open;
+              }}
             >
-              {ch}
+              <span className="material-symbols-outlined" style={{ fontSize: 22 }}>{align.icon}</span>
             </button>
-          ))}
-        </div>
-      ) : (
-        <div className="flex items-center gap-0.5 px-1 overflow-x-auto border-t border-outline-variant" data-testid="quick-actions-row">
-          <QuickActionButton entry={resolveCommand('toggle-bold')} />
-          <QuickActionButton entry={resolveCommand('toggle-strikethrough')} />
-          {onOpenColor && (
-            <ColorQuickButton
-              icon="format_color_text"
-              label="Text color"
-              color={currentFormat?.textColor}
-              fallback="var(--md-sys-color-on-surface)"
-              onClick={() => onOpenColor('text')}
-            />
-          )}
-          {/* Alignment dropdown — shows the current alignment's icon */}
+            <md-menu ref={alignMenuRef} anchor-corner="start-start" menu-corner="end-start">
+              {['align-left', 'align-center', 'align-right'].map(id => {
+                const entry = resolveCommand(id);
+                return (
+                  <md-menu-item key={id} disabled={!entry.isEnabled || undefined} onClick={entry.execute}>
+                    <md-icon slot="start" className={entry.isChecked ? 'icon-filled' : undefined}>{entry.icon}</md-icon>
+                    <div slot="headline">{entry.label}</div>
+                  </md-menu-item>
+                );
+              })}
+            </md-menu>
+            {onOpenColor && (
+              <ColorQuickButton
+                icon="format_color_fill"
+                label="Fill color"
+                color={currentFormat?.bgColor}
+                fallback="transparent"
+                onClick={() => onOpenColor('fill')}
+              />
+            )}
+            <QuickActionButton entry={resolveCommand('insert-row-below')} overrideIcon="add_row_below" />
+            <QuickActionButton entry={resolveCommand('insert-col-right')} overrideIcon="add_column_right" />
+          </div>
+        )}
+        {onOpenFormat && (
           <button
-            ref={alignBtnRef}
-            aria-label="Alignment"
-            title="Alignment"
-            disabled={!align.isEnabled}
-            className="inline-flex items-center justify-center h-10 w-10 rounded-full state-layer shrink-0 disabled:opacity-30"
-            onClick={() => {
-              const menu = alignMenuRef.current;
-              if (!menu) return;
-              menu.anchorElement = alignBtnRef.current;
-              menu.open = !menu.open;
-            }}
+            aria-label="Text formatting"
+            title="Text formatting"
+            className="inline-flex items-center justify-center h-10 w-10 mx-1 rounded-full state-layer shrink-0"
+            onClick={onOpenFormat}
           >
-            <span className="material-symbols-outlined" style={{ fontSize: 22 }}>{align.icon}</span>
+            <span className="material-symbols-outlined" style={{ fontSize: 22 }}>text_format</span>
           </button>
-          <md-menu ref={alignMenuRef} anchor-corner="start-start" menu-corner="end-start">
-            {['align-left', 'align-center', 'align-right'].map(id => {
-              const entry = resolveCommand(id);
-              return (
-                <md-menu-item key={id} disabled={!entry.isEnabled || undefined} onClick={entry.execute}>
-                  <md-icon slot="start" className={entry.isChecked ? 'icon-filled' : undefined}>{entry.icon}</md-icon>
-                  <div slot="headline">{entry.label}</div>
-                </md-menu-item>
-              );
-            })}
-          </md-menu>
-          {onOpenColor && (
-            <ColorQuickButton
-              icon="format_color_fill"
-              label="Fill color"
-              color={currentFormat?.bgColor}
-              fallback="transparent"
-              onClick={() => onOpenColor('fill')}
-            />
-          )}
-          <QuickActionButton entry={resolveCommand('insert-row-below')} overrideIcon="add_row_below" />
-          <QuickActionButton entry={resolveCommand('insert-col-right')} overrideIcon="add_column_right" />
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 }

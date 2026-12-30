@@ -1550,7 +1550,6 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
               onUndo={undo}
               onRedo={redo}
               onDone={exitFocusMode}
-              onOpenFormat={canEdit ? () => setFormatSheetOpen(true) : undefined}
             />
           ) : (
             <DocumentTitleBar
@@ -1989,6 +1988,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
           page-load time (avoids the OOM crash — see FormulaEditor). */}
         {focusMode && columnDefs.length > 0 && doc2 && (
           <BottomEditorBar
+            onOpenFormat={canEdit ? () => setFormatSheetOpen(true) : undefined}
             value={editingCell ? editValue : formulaBarValue}
             onInput={setEditValue}
             onEditorFocus={() => {

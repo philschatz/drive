@@ -225,7 +225,7 @@ test.describe('DataGrid mobile', () => {
     await hiddenRow.click();
     await expect(list).not.toBeVisible();
     await expect(tabsBar.locator('[data-sheet-tab]')).toHaveCount(2);
-    await expect(tabsBar.locator('[data-sheet-tab]', { hasText: 'Budget' })).toHaveClass(/bg-secondary-container/);
+    await expect(tabsBar.locator('[data-sheet-tab]', { hasText: 'Budget' })).toHaveAttribute('aria-current', 'true');
   });
 
   test('frozen rows pin flush under the header and cover scrolling rows', async () => {
@@ -472,5 +472,58 @@ test.describe('DataGrid mobile', () => {
 
     await page.keyboard.press('Escape');
     await expect(cond).not.toBeVisible();
+  });
+
+  test('tabs that do not fit scroll between the menu and the add button', async () => {
+    const page = app.page;
+    const done = page.getByTestId('focus-top-bar').getByRole('button', { name: 'Done' });
+    if (await done.isVisible()) await done.click();
+    const bar = page.getByTestId('sheet-tabs-bar');
+    const add = bar.getByRole('button', { name: 'Add sheet' });
+    const tabs = bar.locator('[data-sheet-tab]');
+    const box = async (l: typeof add) => (await l.boundingBox())!;
+
+    const before = await tabs.count();
+    for (let i = 1; i <= 5; i++) {
+      await add.click();
+      await expect(tabs).toHaveCount(before + i);
+    }
+    // The newest is selected, and scrolled to; the first is out of view.
+    await expect(tabs.last()).toHaveAttribute('aria-current', 'true');
+    await expect(tabs.last()).toBeInViewport({ ratio: 0.99 });
+    await expect(tabs.first()).not.toBeInViewport();
+    const menu = await box(bar.getByRole('button', { name: 'All sheets' }));
+    const plus = await box(add);
+    const last = await box(tabs.last());
+    expect(menu.x).toBeGreaterThanOrEqual(0);
+    expect(plus.x + plus.width).toBeLessThanOrEqual(390);
+    expect(last.x + last.width).toBeLessThanOrEqual(plus.x);
+  });
+
+  test('the formatting button stays at the right of the bottom bar, also while typing', async () => {
+    const page = app.page;
+    const format = page.getByTestId('bottom-editor-bar').getByRole('button', { name: 'Text formatting' });
+    const editor = page.locator('.bottom-editor-cm .cm-content');
+    const right = async () => { const b = (await format.boundingBox())!; return b.x + b.width; };
+    await page.setViewportSize({ width: 280, height: 844 });     // neither strip fits
+    try {
+      await cell(0, 0).click();
+      await expect(page.getByTestId('quick-actions-row')).toBeVisible();
+      await expect(format).toBeInViewport({ ratio: 1 });
+      expect(await right()).toBeGreaterThan(260);
+
+      await editor.click();
+      await editor.pressSequentially('typed');
+      await expect(page.getByTestId('formula-char-strip')).toBeVisible();
+      await expect(format).toBeInViewport({ ratio: 1 });
+      expect(await right()).toBeGreaterThan(260);
+
+      // Pressed in the middle of an edit, it keeps what was typed and opens.
+      await format.click();
+      await expect(page.getByTestId('format-sheet')).toBeVisible();
+      await expect(cell(0, 0)).toHaveText('typed');
+    } finally {
+      await page.setViewportSize({ width: 390, height: 844 });
+    }
   });
 });
