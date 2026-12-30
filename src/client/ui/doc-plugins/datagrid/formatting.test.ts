@@ -1,4 +1,4 @@
-import { formatToCss, resolveConditionalFormat, buildIndexMaps } from './formatting';
+import { formatToCss, resolveConditionalFormat, buildIndexMaps, showsAccountingSymbol } from './formatting';
 import type { ConditionalFormatRule } from '../../../../shared/schemas/datagrid';
 
 // ── M3: cell background uses backgroundColor, not the `background` shorthand ──
@@ -96,5 +96,17 @@ describe('buildCellStyle: history diff overlay', () => {
 
   it('no diff, no overlay', () => {
     expect(buildCellStyleForDiff(opts()).style.boxShadow).toBeUndefined();
+  });
+});
+
+describe('showsAccountingSymbol', () => {
+  const accounting = '_($* #,##0.00_);_($* (#,##0.00);_($* "-"_);_(@_)';
+  it('puts a $ beside a number, zero included', () => {
+    for (const value of ['1234.5', '-12', '0']) expect([value, showsAccountingSymbol(value, accounting)]).toEqual([value, true]);
+  });
+  it('puts none in a blank cell, beside text or an error, or in another format', () => {
+    for (const value of ['', ' ', 'Amount', '#DIV/0!']) expect([value, showsAccountingSymbol(value, accounting)]).toEqual([value, false]);
+    expect(showsAccountingSymbol('12', '#,##0.00')).toBe(false);
+    expect(showsAccountingSymbol('12', undefined)).toBe(false);
   });
 });

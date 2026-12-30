@@ -73,6 +73,11 @@ export function isAccountingFormat(numFmt: string | undefined): boolean {
   return numFmt.includes('_($') || numFmt.includes('_($ ') || numFmt.includes('_("$"');
 }
 
+/** Whether the cell renderer draws the $ of an accounting format: only beside a number, not in a blank cell or beside text. */
+export function showsAccountingSymbol(value: string, numFmt: string | undefined): boolean {
+  return isAccountingFormat(numFmt) && value.trim() !== '' && !isNaN(Number(value));
+}
+
 export function formatDisplayValue(display: string, numFmt: string | undefined): string {
   if (!numFmt || display === '' || display.startsWith('#')) return display;
   if (numFmt === '@') return display; // Plain text — no formatting

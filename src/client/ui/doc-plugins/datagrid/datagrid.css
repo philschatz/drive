@@ -316,8 +316,9 @@
   z-index: 3;
 }
 
-/* Accounting format: $ left-aligned, number right-aligned */
-.datagrid-cell-accounting {
+/* Accounting format: $ left-aligned, number right-aligned. The selector has to
+   outrank `.datagrid-cell > span`, whose `display: block` puts the $ next to the number. */
+.datagrid-cell > .datagrid-cell-accounting {
   display: flex;
   padding: 2px 8px;
   line-height: 24px;

@@ -22,7 +22,7 @@ import { BottomEditorBar, type AggregateChip } from './BottomEditorBar';
 import { computeSelectionAggregates } from './aggregates';
 import { pointToCell, buildRowOffsets, rowAtOffset } from './grid-geometry';
 import { useHideOnScroll } from '../../common/useHideOnScroll';
-import { buildFormatCache, buildIndexMaps, formatDisplayValue, isAccountingFormat, buildCellStyle } from './formatting';
+import { buildFormatCache, buildIndexMaps, formatDisplayValue, showsAccountingSymbol, buildCellStyle } from './formatting';
 import type { CellRefInfo } from './formatting';
 import type { DataGridCellFormat, DataGridChart } from '../../../../shared/schemas/datagrid';
 import { SheetTabsBar } from './SheetTabsBar';
@@ -1704,6 +1704,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
                                             const offChoice = !!dropdown?.choices && !isEditing && display.trim() !== ''
                                               && !display.startsWith('#') && matchChoice(display, dropdown.choices) === null;
                                             const cellFmt = formatCache.get(`${visibleRowOriginalIndices[ri]}:${visibleColOriginalIndices[ci]}`);
+                                            const hasDollarSign = showsAccountingSymbol(display, cellFmt?.numFmt);
                                             const mcKey = `${effectiveSheetId}:${rowId}:${colId}`;
                                             const isEvaluating = rawValue.startsWith('=') && !computedValues?.has(mcKey);
                                             const mcStats = mcResults?.cells.get(mcKey);
@@ -1850,7 +1851,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
                                                   // Editing happens in the bottom editor bar; the cell
                                                   // itself just mirrors the in-progress text.
                                                   <span className="datagrid-cell-editing-text">{editValue}</span>
-                                                ) : isAccountingFormat(cellFmt?.numFmt) && !display.startsWith('#') ? (
+                                                ) : hasDollarSign ? (
                                                   <span className="datagrid-cell-accounting">
                                                     <span className="acct-symbol">$</span>
                                                     <span className="acct-value">{display}</span>
