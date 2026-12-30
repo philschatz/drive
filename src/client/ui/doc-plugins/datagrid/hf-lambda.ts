@@ -269,6 +269,13 @@ function memoised<T>(fn: (text: string) => T): (text: string) => T {
   };
 }
 
+let formulaEvaluated: (() => void) | null = null;
+
+/** Call `cb` for each formula any engine is about to evaluate, or no longer with null. */
+export function onFormulaEvaluated(cb: (() => void) | null): void {
+  formulaEvaluated = cb;
+}
+
 /** Once per engine, from the plugin's constructor. */
 function hookInterpreter(interpreter: any): Engine {
   const existing = engines.get(interpreter.dependencyGraph);
@@ -317,6 +324,8 @@ function hookInterpreter(interpreter: any): Engine {
     // Only the root of a cell's formula is laid out. `formulaVertex` is not set
     // for a formula that is in no cell (`calculateFormula`).
     if (formulaResults || !state.formulaVertex) return evaluate.call(this, ast, state);
+    // Named expressions (TRUE and FALSE) are formulas of a sheet -1.
+    if (formulaEvaluated && state.formulaAddress.sheet >= 0) formulaEvaluated();
     const results = formulaResults = new Map<string, Value>();
     try {
       return fitToCell(engine, evaluate.call(this, ast, state), results, state);

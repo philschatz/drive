@@ -542,6 +542,28 @@
   }
 }
 
+/* What the formulas are waiting for (CalcProgress) */
+.calc-progress {
+  flex-shrink: 0;
+  background: var(--md-sys-color-surface-container-low);
+}
+
+.calc-progress .hf-sync-bar {
+  height: 4px;
+}
+
+.calc-progress-fill {
+  height: 100%;
+  background: var(--md-sys-color-primary);
+  transition: width 100ms linear;
+}
+
+.calc-progress-text {
+  padding: 2px 12px;
+  color: var(--md-sys-color-on-surface-variant);
+  font-variant-numeric: tabular-nums;
+}
+
 /* Spill target cells (array formula results) */
 .spill-target {
   background: repeating-linear-gradient(

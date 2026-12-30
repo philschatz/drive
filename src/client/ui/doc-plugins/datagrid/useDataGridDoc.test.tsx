@@ -10,7 +10,7 @@ jest.mock('./hf-bridge', () => ({
     watch: mockWatch,
     onComputedValues: () => () => {}, onMCResults: () => () => {},
     onCondFormatResults: () => () => {}, onValidationLists: () => () => {},
-    onChartData: () => () => {},
+    onChartData: () => () => {}, onProgress: () => () => {},
     destroy: () => {},
   }),
 }));
@@ -18,6 +18,7 @@ jest.mock('./hf-bridge', () => ({
 import { render, act } from '@testing-library/preact';
 import { useRef, useState } from 'preact/hooks';
 import * as workerApi from '../../worker-api';
+import { createProgressStore } from './hf-progress';
 import { useDataGridDoc, META_QUERY } from './useDataGridDoc';
 
 const mock = workerApi as any;
@@ -41,9 +42,10 @@ function Host({ initialSheetId }: { initialSheetId?: string }) {
     chartDataRef: useRef(new Map()),
     activeSheetRef: useRef<any>(null), activeSheetUnsubRef: useRef<any>(null), docMetaRef: useRef<any>(null),
   };
+  const [progress] = useState(createProgressStore);
   const { subscribeSheet, state } = useDataGridDoc({
     docId: DOC, initialSheetId, history: { onNewHeads() {} }, onHeadsUpdate() {},
-    setCurrentSheetId, setRawDoc, setGridName, setMcResults, setTick, refs,
+    setCurrentSheetId, setRawDoc, setGridName, setMcResults, setTick, refs, progress,
   } as any);
   view = { sheetId, active: refs.activeSheetRef.current, state, subscribeSheet };
   return null;

@@ -18,6 +18,7 @@
 
 import type { DistributionStats } from './distributions';
 import type { ChartData, ChartDataMap } from './charts';
+import type { CalcProgress } from './hf-progress';
 import type { DataGridChartSource } from '../../../../shared/schemas/datagrid';
 
 export interface MCResults {
@@ -51,6 +52,8 @@ export interface HfBridge {
   onCondFormatResults(cb: (results: CondFormatResults) => void): () => void;
   onValidationLists(cb: (lists: ValidationLists) => void): () => void;
   onChartData(cb: (charts: ChartDataMap) => void): () => void;
+  /** What the worker is doing, null when the values are final. */
+  onProgress(cb: (progress: CalcProgress | null) => void): () => void;
   destroy(): void;
 }
 
@@ -110,6 +113,8 @@ export function createHfBridge(subscribeQuery: QuerySubscriber): HfBridge {
   const dvListeners = new Set<(lists: ValidationLists) => void>();
   const chartListeners = new Set<(charts: ChartDataMap) => void>();
 
+  const progressListeners = new Set<(progress: CalcProgress | null) => void>();
+
   worker.onmessage = (e) => {
     const msg = e.data;
     if (msg.type === 'computed-values') {
@@ -133,6 +138,8 @@ export function createHfBridge(subscribeQuery: QuerySubscriber): HfBridge {
     } else if (msg.type === 'chart-data') {
       const charts: ChartDataMap = new Map(Object.entries(msg.charts as Record<string, ChartData>));
       for (const cb of chartListeners) cb(charts);
+    } else if (msg.type === 'progress') {
+      for (const cb of progressListeners) cb(msg.progress);
     }
   };
 
@@ -175,6 +182,10 @@ export function createHfBridge(subscribeQuery: QuerySubscriber): HfBridge {
       chartListeners.add(cb);
       return () => { chartListeners.delete(cb); };
     },
+    onProgress(cb) {
+      progressListeners.add(cb);
+      return () => { progressListeners.delete(cb); };
+    },
     destroy() {
       worker.postMessage({ type: 'unwatch' });
       worker.terminate();
@@ -188,6 +199,7 @@ export function createHfBridge(subscribeQuery: QuerySubscriber): HfBridge {
       cfListeners.clear();
       dvListeners.clear();
       chartListeners.clear();
+      progressListeners.clear();
     },
   };
 }

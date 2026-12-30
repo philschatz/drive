@@ -5,6 +5,7 @@ import { createHfBridge } from './hf-bridge';
 import type { HfBridge, MCResults, CondFormatResults, ValidationLists, SheetSizes } from './hf-bridge';
 import { sortedEntries } from './helpers';
 import type { ChartDataMap } from './charts';
+import type { ProgressStore } from './hf-progress';
 
 // Lightweight metadata query — returns doc name and each sheet's name/index/hidden plus row/col ordering (no cell data)
 export const META_QUERY = '{ "@type": .["@type"], name: (.name // "Spreadsheet"), sheets: (.sheets | to_entries | map({ key: .key, value: { name: .value.name, index: .value.index, hidden: .value.hidden, rows: (.value.rows | to_entries | sort_by(.value.index) | map(.key)), cols: (.value.columns | to_entries | sort_by(.value.index) | map(.key)) } }) | from_entries) }';
@@ -64,10 +65,11 @@ export function useDataGridDoc(opts: {
   setGridName: Dispatch<StateUpdater<string>>;
   setMcResults: Dispatch<StateUpdater<MCResults | null>>;
   setTick: Dispatch<StateUpdater<number>>;
+  progress: ProgressStore;
   refs: DataGridDocRefs;
 }): { subscribeSheet: (id: string) => void; state: DataGridState } {
   const { docId, initialSheetId, history, onHeadsUpdate } = opts;
-  const { setCurrentSheetId, setRawDoc, setGridName, setMcResults, setTick } = opts;
+  const { setCurrentSheetId, setRawDoc, setGridName, setMcResults, setTick, progress } = opts;
   const {
     hfBridgeRef, computedValuesRef, errorMessagesRef, spillTargetsRef, cutOffRef,
     condFormatResultsRef, validationListsRef, chartDataRef, activeSheetRef, activeSheetUnsubRef, docMetaRef,
@@ -123,6 +125,7 @@ export function useDataGridDoc(opts: {
       chartDataRef.current = charts;
       if (mounted) setTick(t => t + 1);
     });
+    const unsubProgress = bridge.onProgress(progress.set);
 
     // Subscription 1: lightweight metadata (doc name + sheet list)
     const unsubMeta = subscribeQuery(docId, META_QUERY, (result, heads) => {
@@ -162,6 +165,8 @@ export function useDataGridDoc(opts: {
       unsubCF();
       unsubDV();
       unsubCharts();
+      unsubProgress();
+      progress.set(null);
       bridge.destroy();
       hfBridgeRef.current = null;
     };

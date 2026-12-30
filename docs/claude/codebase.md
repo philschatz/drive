@@ -49,6 +49,12 @@ Each top-level directory under `src/` is one program or one runtime, and the bou
 - A formula is stored with the spacing, line breaks and letter case it was typed with (function names are upper-cased). `formula-serialize.ts` replaces only the references in the text. HyperFormula gets it without whitespace.
 - An .xlsx writes newer functions as `_xlfn.LET` and names as `_xlpm.a`. The importer drops the prefixes, and keeps the file's cached value when the formula cannot work here.
 
+**DataGrid calculation progress.** The worker posts `progress` (`hf-progress.ts`) and `CalcProgress.tsx` shows it above the sheet tabs once a calculation has taken 300 ms.
+
+- HyperFormula has no progress callback. `onFormulaEvaluated` (`hf-lambda.ts`) is called from the interpreter hook, once per formula. The count covers every loaded sheet, not only the one on screen.
+- `null` means that nothing more is on its way, so the values on screen are final. The worker handles every message inside `reporting()`, which decides that, also when the handler throws.
+- The count goes through a store and not through DataGrid state: the grid would draw every row again ten times a second.
+
 **DataGrid charts.** A sheet may hold `charts` (`DataGridChart` in `schemas/datagrid.ts`). The only type is `stackedBar`, drawn as horizontal bars by `StackedBarChart.tsx`.
 
 - A chart is never drawn over the grid. Its anchor cell shows an icon, and a plain click or tap on that cell opens `ChartPanel`. This was decided with Phil: do not add floating charts, or dragging to move or resize one.

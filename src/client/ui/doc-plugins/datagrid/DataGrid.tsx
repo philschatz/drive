@@ -26,6 +26,8 @@ import { buildFormatCache, buildIndexMaps, formatDisplayValue, isAccountingForma
 import type { CellRefInfo } from './formatting';
 import type { DataGridCellFormat, DataGridChart } from '../../../../shared/schemas/datagrid';
 import { SheetTabsBar } from './SheetTabsBar';
+import { CalcProgress } from './CalcProgress';
+import { createProgressStore } from './hf-progress';
 import { appendLinesChange, effectiveFrozenCount } from './sheet-actions';
 import type { HeaderMenuPage } from './HeaderContextMenu';
 import { useUndoRedo } from '../../common/useUndoRedo';
@@ -112,7 +114,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
   /** Sheets edited here since the document was opened. */
   const editedSheetsRef = useRef(new Set<string>());
   const activeSheetUnsubRef = useRef<(() => void) | null>(null);
-  const [syncing, setSyncing] = useState(false);
+  const [calcProgress] = useState(createProgressStore);
   const editFromBarRef = useRef(false);
   /** Imperative handle on the bottom-bar CodeMirror editor. */
   const formulaApiRef = useRef<FormulaEditorApi | null>(null);
@@ -737,6 +739,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
     setGridName,
     setMcResults,
     setTick,
+    progress: calcProgress,
     refs: {
       hfBridgeRef, computedValuesRef, errorMessagesRef, spillTargetsRef, cutOffRef,
       condFormatResultsRef, validationListsRef, chartDataRef, activeSheetRef, activeSheetUnsubRef, docMetaRef,
@@ -1584,12 +1587,6 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
 
             {columnDefs.length > 0 && doc2 && (
               <>
-                {syncing && (
-                  <div className="hf-sync-bar">
-                    <div className="hf-sync-bar-fill" />
-                  </div>
-                )}
-
                 {/* Grid table + sheet tabs wrapper */}
                 <div className="datagrid-wrapper">
                   <ContextMenu modal={false} onOpenChange={(open: boolean) => { if (!open) setContextMenu(null); }}>
@@ -1947,6 +1944,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
                     />
                   </ContextMenu>
 
+                  <CalcProgress store={calcProgress} />
                   {!focusMode && (
                     <SheetTabsBar
                       sheets={sheetOrder}

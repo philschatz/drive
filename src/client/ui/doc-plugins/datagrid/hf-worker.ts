@@ -9,7 +9,8 @@
 
 import { CellValueDetailedType, type HyperFormula, type SimpleCellAddress } from 'hyperformula';
 import { registerCustomFunctions, getDistributionRegistry, clearDistributionRegistry, buildEngine, currentDay } from './hf-functions';
-import { settleDynamicArrays } from './hf-lambda';
+import { settleDynamicArrays, onFormulaEvaluated } from './hf-lambda';
+import { createProgressReporter } from './hf-progress';
 import { buildSheetData, cellToHfValue, sortedEntries, internalToA1, a1ToInternal } from './helpers';
 import { runMonteCarlo, type MCResults } from './monte-carlo';
 import { sampleDistribution, computeStats, type DistributionInfo, type DistributionStats } from './distributions';
@@ -22,6 +23,9 @@ import { createLogger } from '../../../../shared/logger';
 const log = createLogger('hf-worker');
 
 registerCustomFunctions();
+
+const progress = createProgressReporter(p => (self as any).postMessage({ type: 'progress', progress: p }));
+onFormulaEvaluated(progress.formula);
 
 // --- Untrusted-content work caps (H9) ---
 // A hostile shared sheet can contain a distribution function (=NORMAL(0,1)) or a
@@ -116,6 +120,19 @@ let pendingCharts: ChartMsg[] = [];
 // last round: on a large workbook the rounds took 90 s, and the panel drew
 // one series of fourteen, then bars missing a total, as if those were the data.
 let depsAwaited = false;
+
+/** The active sheet could not be read, so nothing more is on its way. */
+let loadFailed = false;
+
+/** Handle a message, then say what is still to come: more sheets, or nothing. */
+function reporting(handle: () => void) {
+  try {
+    handle();
+  } finally {
+    if (docId && !loadFailed && (!formulaData || depsAwaited)) progress.loading();
+    else progress.idle();
+  }
+}
 
 /** Merge formula cells and dep cells into a unified view per sheet. */
 function getMergedSheetData(): Map<string, SheetInfo> {
@@ -267,6 +284,12 @@ function buildWorkbook(): boolean {
   const merged = getMergedSheetData();
   if (merged.size === 0) return false;
 
+  let formulas = 0;
+  for (const info of merged.values()) {
+    for (const cell of Object.values(info.cells)) if (cell?.value?.startsWith('=')) formulas++;
+  }
+  progress.preparing(formulas);
+
   const sheetsHfData: Record<string, (string | number | boolean | null)[][]> = {};
   const order: string[] = [];
   const sheetNameLookup = sheetNameLookupFor(merged);
@@ -336,6 +359,7 @@ function buildWorkbook(): boolean {
 function applyIncrementalCells(sheetId: string, cellKeys: string[]): boolean {
   if (!hf || builtOn !== currentDay()) return false;
   if (cellKeys.length === 0) return true;
+  progress.calculating();
   const merged = getMergedSheetData();
   const info = merged.get(sheetId);
   if (!info) return false;
@@ -374,6 +398,7 @@ function applyIncrementalCells(sheetId: string, cellKeys: string[]): boolean {
  */
 function evaluateAndPost(runMC: boolean) {
   if (!hf) return;
+  progress.calculating();
   settleDynamicArrays(hf, blockedSpills);
   blockedSpills = [];
   const merged = getMergedSheetData();
@@ -588,6 +613,7 @@ function maybeRunMonteCarlo(merged: Map<string, SheetInfo>, registry: Map<string
  */
 function evaluateCondFormats(activeInfo: SheetInfo) {
   if (!hf || pendingCondFormatRules.length === 0) return;
+  progress.calculating();
 
   const rows = activeInfo.rows;
   const cols = activeInfo.cols;
@@ -820,7 +846,11 @@ function handlePortMessage(e: MessageEvent) {
 
   if (msg.subId === formulaSubId) {
     // Active sheet formula cells
-    if (msg.error || !msg.result) return;
+    if (msg.error || !msg.result) {
+      loadFailed = !formulaData;
+      return;
+    }
+    loadFailed = false;
     const prev = formulaData;
     const next = msg.result as SheetInfo;
     formulaData = next;
@@ -869,6 +899,7 @@ function unsubscribeAll() {
   formulaSubId = 0;
   depsSubId = 0;
   depsAwaited = false;
+  loadFailed = false;
   formulaData = null;
   depsData.clear();
   depCells.clear();
@@ -876,12 +907,14 @@ function unsubscribeAll() {
   hf = null;
 }
 
-self.onmessage = (e: MessageEvent<MainToHf>) => {
+self.onmessage = (e: MessageEvent<MainToHf>) => reporting(() => handleMainMessage(e));
+
+function handleMainMessage(e: MessageEvent<MainToHf>) {
   const msg = e.data;
 
   if (msg.type === 'init') {
     port = msg.port;
-    port.onmessage = handlePortMessage;
+    port.onmessage = e => reporting(() => handlePortMessage(e));
   }
 
   if (msg.type === 'watch') {
@@ -945,4 +978,4 @@ self.onmessage = (e: MessageEvent<MainToHf>) => {
     // data arriving rebuilds and evaluates.
     if (formulaData && !resolveDeps() && hf) evaluateCharts(getMergedSheetData());
   }
-};
+}
