@@ -237,3 +237,16 @@ export function deleteSheetChange(d: any, deletedId: string): void {
   }
   delete d.sheets[deletedId];
 }
+
+/** Document change: lines added after a sheet's last row and last column. */
+export function appendLinesChange(d: any, sheetId: string, rowIds: string[], colIds: string[]): void {
+  const sheet = d.sheets[sheetId];
+  if (!sheet) return;
+  const append = (lines: Record<string, any>, ids: string[], extra: object) => {
+    let last = 0;
+    for (const line of Object.values(lines)) last = Math.max(last, line.index);
+    ids.forEach((id, i) => { lines[id] = { index: last + i + 1, ...extra }; });
+  };
+  append(sheet.rows, rowIds, {});
+  append(sheet.columns, colIds, { name: '' });
+}

@@ -1,3 +1,4 @@
+import { tokenizeA1 } from './formula-highlight';
 import {
   tokenize,
   parseInternal,
@@ -6,6 +7,7 @@ import {
   serializeR1C1,
   parseFormula,
   extractCellRefs,
+  unboundNames,
   FormulaParseError,
 } from './formula-parser';
 import type { FormulaAST, FormulaNode, CellRef, RangeRef } from './formula-parser';
@@ -642,9 +644,10 @@ describe('parseFormula', () => {
       const asked: number[] = [];
       const col = (idx: number) => { asked.push(idx); return lookupCol(idx); };
       // A named range, a column past ZZZ, and a reference hiding inside a name.
-      for (const f of ['=SUM(Total2024)', '=ABCD1', '=PARC2+1', '=Data_A1']) {
+      for (const f of ['=SUM(Total2024)', '=ABCD1', '=PARC2+1']) {
         expect(() => parseFormula(f, 0, 0, lookupRow, col, lookupSheetId)).toThrow(FormulaParseError);
       }
+      expect(serialize(parseFormula('=Data_A1', 0, 0, lookupRow, col, lookupSheetId))).toBe('=Data_A1');
       expect(asked).toEqual([]);
     });
 
@@ -1061,5 +1064,92 @@ describe('error handling', () => {
       expect(e).toBeInstanceOf(FormulaParseError);
       expect((e as FormulaParseError).offset).toBeDefined();
     }
+  });
+});
+
+// ─── Names, array literals and line breaks (LET, LAMBDA) ─────────────────────
+
+describe('names, array literals and line breaks', () => {
+  const types = (f: string) => tokenize(f).filter(t => t.type !== 'EOF').map(t => [t.type, t.value]);
+
+  it('tokenizes a bare name, and the same name called', () => {
+    expect(types('=col+col(9)')).toEqual([
+      ['NAME', 'col'], ['PLUS', '+'], ['FUNCTION_NAME', 'COL'], ['LPAREN', '('], ['NUMBER', '9'], ['RPAREN', ')'],
+    ]);
+  });
+
+  it.each(['LOG10', 'ATAN2', 'STDEV.S', 'ARRAY_CONSTRAIN'])('takes %s as a function name', (name) => {
+    expect(types(`=${name}(5)`)[0]).toEqual(['FUNCTION_NAME', name]);
+    expect(serialize(parseInternal(`=${name}(5)`))).toBe(`=${name}(5)`);
+  });
+
+  it('skips line breaks', () => {
+    expect(types('=1+\n  2+\r\n3').map(t => t[1])).toEqual(['1', '+', '2', '+', '3']);
+  });
+
+  it('parses an array literal, by rows', () => {
+    const { body } = parseInternal('={"a",1;{R[r]C[c]},-2}');
+    expect(body).toMatchObject({
+      type: 'array',
+      rows: [
+        [{ type: 'string', value: 'a' }, { type: 'number', value: 1 }],
+        [{ type: 'cellRef' }, { type: 'unary' }],
+      ],
+    });
+    expect(extractCellRefs(parseInternal('={"a",1;{R[r]C[c]},-2}'))).toHaveLength(1);
+  });
+
+  it('tells an array that starts with R or C from a stored reference', () => {
+    expect(parseInternal('={ROUND(1),2}').body.type).toBe('array');
+    expect(parseInternal('={cats}').body.type).toBe('array');
+    expect(parseInternal('={{R[r]C[c]},2}').body.type).toBe('array');
+    expect(parseInternal('={C{c}}:{C{c}}').body.type).toBe('range');
+  });
+
+  it('refuses an array literal left open', () => {
+    expect(() => parseInternal('={1,2')).toThrow(FormulaParseError);
+    expect(() => parseInternal('={1,2;}')).toThrow(FormulaParseError);
+  });
+
+  describe('text is kept as typed', () => {
+    it.each([
+      '= {R[a]C[b]} +\n  {R[c]C[d]} ',
+      '=LET(\n  a, 1,\n  a + 1)',
+      '={"x" , 2 ; 3 , 4}',
+    ])('serialize keeps the spacing of %j', (f) => {
+      expect(serialize(parseInternal(f))).toBe(f);
+    });
+
+    it('writes functions and booleans in upper case', () => {
+      expect(serialize(parseInternal('=sum(1, true)'))).toBe('=SUM(1, TRUE)');
+    });
+
+    it('leaves the case of a call to a name the formula defines', () => {
+      const f = '=LET(col, LAMBDA(i, i), col(9))';
+      expect(serialize(parseInternal(f))).toBe(f);
+    });
+
+    it('gives a range that lost an end as one #REF!', () => {
+      expect(serialize(parseInternal('=SUM(#REF!:{R[a]C[b]}, 1)'))).toBe('=SUM(#REF!, 1)');
+      expect(serialize(parseInternal('=SUM({R[a]C[b]}:#REF!)'))).toBe('=SUM(#REF!)');
+    });
+  });
+
+  it('highlights what it can and skips names whole', () => {
+    const highlighted = (f: string) => tokenizeA1(f)
+      .filter(t => t.type === 'function' || t.type === 'cellRef' || t.type === 'range')
+      .map(t => [t.type, f.slice(t.start, t.end)]);
+    expect(highlighted('=LET(tax_a1,\n  LOG10(B2), rate2x + tax_a1)')).toEqual([
+      ['function', 'LET'], ['function', 'LOG10'], ['cellRef', 'B2'],
+    ]);
+  });
+
+  it('finds the names a formula uses without defining them', () => {
+    const names = (f: string) => unboundNames(parseInternal(f));
+    expect(names('=LET(a, 1, b, a, a+b)')).toEqual([]);
+    expect(names('=LET(a, b, b, 2, a)')).toEqual(['b']);
+    expect(names('=LET(f, LAMBDA(X, x+1), f(2))')).toEqual([]);
+    expect(names('=LAMBDA(x, x)+x')).toEqual(['x']);
+    expect(names('=Tax_Rate*2')).toEqual(['Tax_Rate']);
   });
 });

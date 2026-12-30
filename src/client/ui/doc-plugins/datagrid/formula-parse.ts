@@ -4,6 +4,14 @@ import type { BinaryExpr, CellRef, CellRefPart, FormulaAST, FormulaNode, Token, 
 
 // ─── Parser ──────────────────────────────────────────────────────────────────
 
+const SYMBOLS: Partial<Record<TokenType, string>> = { LPAREN: "'('", RPAREN: "')'", RBRACE: "'}'" };
+
+/** A token as the person who typed the formula would call it: the message is shown to them. */
+function describe(t: Token): string {
+  if (t.type === 'EOF') return 'the end of the formula';
+  return t.type === 'CELL_REF' ? 'a cell' : `'${t.value}'`;
+}
+
 /** Parse an internal-format formula (only handles {R...C...} cell refs). */
 export function parseInternal(formula: string): FormulaAST {
   const tokens = tokenize(formula);
@@ -15,7 +23,7 @@ export function parseInternal(formula: string): FormulaAST {
   function expect(type: TokenType): Token {
     const t = peek();
     if (t.type !== type) {
-      throw new FormulaParseError(`Expected ${type} but got ${t.type}`, t.start);
+      throw new FormulaParseError(`expected ${SYMBOLS[type] ?? type} but found ${describe(t)}`, t.start);
     }
     return advance();
   }
@@ -136,14 +144,13 @@ export function parseInternal(formula: string): FormulaAST {
 
     if (t.type === 'ERROR') {
       advance();
-      const errorNode: FormulaNode = { type: 'error', errorType: t.value, start: t.start, end: t.end };
+      let end = t.end;
       // Consume #REF!:... range so the colon doesn't break the surrounding expression
       if (peek().type === 'COLON') {
-        advance();
-        if (peek().type === 'CELL_REF') advance();
-        else if (peek().type === 'ERROR') advance();
+        end = advance().end;
+        if (peek().type === 'CELL_REF' || peek().type === 'ERROR') end = advance().end;
       }
-      return errorNode;
+      return { type: 'error', errorType: t.value, start: t.start, end };
     }
 
     if (t.type === 'FUNCTION_NAME') {
@@ -161,11 +168,27 @@ export function parseInternal(formula: string): FormulaAST {
       return { type: 'function', name: name.value, args, start: name.start, end: rparen.end };
     }
 
+    if (t.type === 'NAME') {
+      advance();
+      return { type: 'name', name: t.value, start: t.start, end: t.end };
+    }
+
+    if (t.type === 'LBRACE') {
+      advance();
+      const rows: FormulaNode[][] = [[parseExpression()]];
+      while (peek().type === 'COMMA' || peek().type === 'SEMICOLON') {
+        if (advance().type === 'SEMICOLON') rows.push([]);
+        rows[rows.length - 1].push(parseExpression());
+      }
+      const rbrace = expect('RBRACE');
+      return { type: 'array', rows, start: t.start, end: rbrace.end };
+    }
+
     if (t.type === 'CELL_REF') {
       advance();
       const ref = parseCellRefToken(t);
       if (peek().type === 'COLON') {
-        advance();
+        const colon = advance();
         const t2 = peek();
         if (t2.type === 'CELL_REF') {
           advance();
@@ -173,8 +196,8 @@ export function parseInternal(formula: string): FormulaAST {
           return { type: 'range', from: ref, to: ref2, start: ref.start, end: ref2.end };
         }
         // Range with degraded endpoint (#REF!) — consume and return error
-        if (t2.type === 'ERROR') advance();
-        return { type: 'error', errorType: '#REF!', start: ref.start, end: t2.end };
+        const last = t2.type === 'ERROR' ? advance() : colon;
+        return { type: 'error', errorType: '#REF!', start: ref.start, end: last.end };
       }
       return ref;
     }
@@ -186,14 +209,14 @@ export function parseInternal(formula: string): FormulaAST {
       return { type: 'paren', expr, start: t.start, end: rparen.end };
     }
 
-    throw new FormulaParseError(`Unexpected token ${t.type}`, t.start);
+    throw new FormulaParseError(`unexpected ${describe(t)}`, t.start);
   }
 
   const body = parseExpression();
 
   if (peek().type !== 'EOF') {
     const t = peek();
-    throw new FormulaParseError(`Unexpected token ${t.type} after expression`, t.start);
+    throw new FormulaParseError(`unexpected ${describe(t)}`, t.start);
   }
 
   return { type: 'formula', body, source: formula };

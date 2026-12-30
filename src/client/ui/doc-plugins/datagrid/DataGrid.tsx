@@ -13,9 +13,10 @@ import {
   a1ToInternal, internalToA1,
   getDisplayValue, colIndexToLetter,
 } from './helpers';
+import { FormulaParseError } from './formula-parser';
 import { ruleForCell, matchChoice, quoteSheetName } from './data-validation';
 import { seriesOrder, type ChartDataMap } from './charts';
-import { showToast } from '@/components/ui/toast';
+import { showToast, upsertToast } from '@/components/ui/toast';
 import { type FormulaEditorApi, type FormulaHighlight, isRange } from './FormulaEditor';
 import { BottomEditorBar, type AggregateChip } from './BottomEditorBar';
 import { computeSelectionAggregates } from './aggregates';
@@ -25,7 +26,7 @@ import { buildFormatCache, buildIndexMaps, formatDisplayValue, isAccountingForma
 import type { CellRefInfo } from './formatting';
 import type { DataGridCellFormat, DataGridChart } from '../../../../shared/schemas/datagrid';
 import { SheetTabsBar } from './SheetTabsBar';
-import { effectiveFrozenCount } from './sheet-actions';
+import { appendLinesChange, effectiveFrozenCount } from './sheet-actions';
 import type { HeaderMenuPage } from './HeaderContextMenu';
 import { useUndoRedo } from '../../common/useUndoRedo';
 import { useDocumentHistory } from '../../common/useDocumentHistory';
@@ -33,7 +34,7 @@ import { useCanEdit } from '../../common/useCanEdit';
 import { HistorySlider } from '../../common/HistorySlider';
 import { useDocumentValidation } from '../../common/useDocumentValidation';
 import { DocLoader } from '../../common/useDocument';
-import type { HfBridge, MCResults, CondFormatResults, ValidationLists } from './hf-bridge';
+import type { HfBridge, MCResults, CondFormatResults, ValidationLists, SheetSizes } from './hf-bridge';
 import { DistributionPanel } from './DistributionPanel';
 import { formatDistValue } from './helpers';
 import { useAutofillDrag } from './useAutofillDrag';
@@ -49,10 +50,12 @@ import './datagrid.css';
 // Custom function names from hf-functions.ts (for autocomplete).
 // HyperFormula built-in names are loaded lazily to avoid importing HF on the main thread.
 const CUSTOM_FN_NAMES = [
-  'BERNOULLI', 'BETA', 'BINOMIAL', 'CAUCHY', 'CONCAT', 'EXPONENTIAL',
-  'GAMMA', 'LOGNORMAL', 'NORMAL', 'PERT', 'POISSON', 'SORT',
-  'TRIANGULAR', 'UNIFORM', 'UNIQUE', 'WEIBULL',
+  'BERNOULLI', 'BETA', 'BINOMIAL', 'CAUCHY', 'CHOOSECOLS', 'CHOOSEROWS', 'CONCAT', 'EXPONENTIAL',
+  'FILTER', 'GAMMA', 'LAMBDA', 'LET', 'LOGNORMAL', 'NORMAL', 'PERT', 'POISSON', 'REDUCE',
+  'REGEXEXTRACT', 'REGEXMATCH', 'REGEXREPLACE', 'SORT', 'TRIANGULAR', 'UNIFORM', 'UNIQUE', 'WEIBULL',
 ];
+
+const CUT_OFF_TOAST = 'datagrid-cut-off';
 
 export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId?: string; readOnly?: boolean; path?: string }) {
   // Read initial sheet from URL — prefer router-provided sheetId, fall back to parsing hash
@@ -105,6 +108,9 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
   const computedValuesRef = useRef<Map<string, string | number>>(new Map());
   const errorMessagesRef = useRef<Map<string, string>>(new Map());
   const spillTargetsRef = useRef<Set<string>>(new Set());
+  const cutOffRef = useRef<SheetSizes>({});
+  /** Sheets edited here since the document was opened. */
+  const editedSheetsRef = useRef(new Set<string>());
   const activeSheetUnsubRef = useRef<(() => void) | null>(null);
   const [syncing, setSyncing] = useState(false);
   const editFromBarRef = useRef(false);
@@ -375,9 +381,10 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
   // HF worker is notified of changes via its automerge subscription — no explicit sync needed.
   const mutate = useCallback((fn: (d: any, ...args: any[]) => void, args: unknown[]) => {
     if (!canEditRef.current || !docId) return;
+    if (currentSheetId) editedSheetsRef.current.add(currentSheetId);
     updateDoc(docId, fn, ...args);
     setTick(t => t + 1);
-  }, [docId]);
+  }, [docId, currentSheetId]);
 
   // Write a cell value to the Automerge doc and send to HF worker for immediate evaluation.
   //
@@ -386,8 +393,11 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
   // list's spelling). Only typing is refused — a pick is a choice already, and
   // paste, autofill, a formula or a peer's edit go in and get the cell's
   // "not one of the choices" marker, as in Excel. Returns false only when a
-  // dropdown refused the value (a write that can't happen at all isn't refused).
-  const commitCellValue = useCallback((col: number, row: number, value: string, opts?: { typed?: boolean }): boolean => {
+  // dropdown refused the value (a write that can't happen at all isn't refused),
+  // or a formula can't be read and `keepOnRefuse` says the editor can stay open.
+  // Without it the text is stored as typed, and its cell shows `#ERROR!`: tapping
+  // another cell must not throw away a long formula over one missing bracket.
+  const commitCellValue = useCallback((col: number, row: number, value: string, opts?: { typed?: boolean; keepOnRefuse?: boolean }): boolean => {
     if (!canEditRef.current || !docId) return true;
     if (col >= visibleColIds.length || row >= visibleRowIds.length || !currentSheetId) return true;
     const rowId = visibleRowIds[row];
@@ -409,15 +419,25 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
     // A1 conversion uses original position in full sorted list
     const origRow = sortedRowIds.indexOf(rowId);
     const origCol = sortedColIds.indexOf(colId);
-    const stored = value.startsWith('=')
-      ? a1ToInternal(value, origRow, origCol, sortedRowIds, sortedColIds, sheetIdLookup, sheetRowColLookup)
-      : value;
+    let stored = value;
+    if (value.startsWith('=')) {
+      try {
+        stored = a1ToInternal(value, origRow, origCol, sortedRowIds, sortedColIds, sheetIdLookup, sheetRowColLookup);
+      } catch (err) {
+        if (!(err instanceof FormulaParseError)) throw err;
+        if (value !== before) {
+          showToast(`Can't read this formula: ${err.message}`);
+          if (opts?.keepOnRefuse) return false;
+        }
+      }
+    }
     updateDoc(docId, (d, sid, cellKey, stored) => {
       const existing = d.sheets[sid].cells[cellKey];
       if (stored === '') { if (existing) delete d.sheets[sid].cells[cellKey]; }
       else if (!existing) { d.sheets[sid].cells[cellKey] = { value: stored }; }
       else if (existing.value !== stored) { existing.value = stored; }
     }, sid, cellKey, stored);
+    editedSheetsRef.current.add(sid);
     // Send to HF worker for immediate formula re-evaluation
     hfBridgeRef.current?.setCellContents(sid, rowId, colId, stored);
     setTick(t => t + 1);
@@ -450,7 +470,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
     if (editCancelledRef.current) { editCancelledRef.current = false; return true; }
     if (!editingCell) return true;
     const [col, row] = editingCell;
-    if (!commitCellValue(col, row, editValue, { typed: true })) {
+    if (!commitCellValue(col, row, editValue, { typed: true, ...opts })) {
       if (opts?.keepOnRefuse) return false;
     }
     setEditingCell(null);
@@ -718,7 +738,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
     setMcResults,
     setTick,
     refs: {
-      hfBridgeRef, computedValuesRef, errorMessagesRef, spillTargetsRef,
+      hfBridgeRef, computedValuesRef, errorMessagesRef, spillTargetsRef, cutOffRef,
       condFormatResultsRef, validationListsRef, chartDataRef, activeSheetRef, activeSheetUnsubRef, docMetaRef,
     },
   });
@@ -1118,6 +1138,36 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
   }, [selectedCell, currentSheet, visibleRowIds, visibleColIds, sortedRowIds, sortedColIds, sheetNameLookup, sheetRowColLookup, effectiveSheetId]);
 
   const formulaNames = CUSTOM_FN_NAMES;
+
+  // A formula entered here spills past the end of the sheet. Sheets adds the
+  // lines by itself; here that is offered, because it changes the document. Only
+  // after an edit in this tab: opening a document asks nothing.
+  const cutOff = effectiveSheetId ? cutOffRef.current[effectiveSheetId] : undefined;
+  const moreRows = cutOff ? Math.max(0, cutOff.rows - sortedRowIds.length) : 0;
+  const moreCols = cutOff ? Math.max(0, cutOff.cols - sortedColIds.length) : 0;
+  useEffect(() => {
+    if (!effectiveSheetId || !canEditRef.current || !editedSheetsRef.current.has(effectiveSheetId) || moreRows + moreCols === 0) {
+      upsertToast(CUT_OFF_TOAST, null);
+      return;
+    }
+    const missing = [[moreRows, 'row'], [moreCols, 'column']]
+      .filter(([n]) => n).map(([n, word]) => `${n} ${word}${n === 1 ? '' : 's'}`).join(' and ');
+    upsertToast(CUT_OFF_TOAST, {
+      message: `The result is cut off: it needs ${missing} more.`,
+      icon: 'warning',
+      durationMs: null,
+      testId: 'cut-off-toast',
+      action: {
+        label: 'Add',
+        onClick: () => mutate(appendLinesChange, [
+          effectiveSheetId,
+          Array.from({ length: moreRows }, () => shortId()),
+          Array.from({ length: moreCols }, () => shortId()),
+        ]),
+      },
+    });
+    return () => upsertToast(CUT_OFF_TOAST, null);
+  }, [effectiveSheetId, moreRows, moreCols, mutate]);
 
   // Build a map of cell positions → formula ref highlight info (for coloring grid cells)
   // All refs get a colored dashed border; only the cursor-active ref also gets a background fill.

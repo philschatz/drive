@@ -6,6 +6,7 @@
 
 import { createDoc, updateDoc } from '../../worker-api';
 import { a1ToInternal } from './helpers';
+import { parseInternal, unboundNames } from './formula-parser';
 import { parseA1Range, splitSheetRef, type A1Bounds } from './data-validation';
 import type { ImportProgress } from '../types';
 import type { DataGridChart } from '../../../../shared/schemas/datagrid';
@@ -85,6 +86,42 @@ function unwrapDummyFunction(f: string): string {
     } else { inner += f[i]; i++; }
   }
   return inner || f;
+}
+
+/**
+ * The functions of this grid that Excel writes to a file with a prefix, because
+ * they are newer than the file format: `_xlfn.LET`, `_xlfn._xlws.FILTER`. Not
+ * GAMMA, which here is a distribution to draw from.
+ */
+export const EXCEL_PREFIXED_FUNCTIONS: ReadonlySet<string> = new Set(`
+  ACOT ACOTH ARABIC BASE BETA.DIST BETA.INV BINOM.DIST BINOM.INV BITAND BITLSHIFT BITOR BITRSHIFT BITXOR
+  CEILING.MATH CEILING.PRECISE CHISQ.DIST CHISQ.DIST.RT CHISQ.INV CHISQ.INV.RT CHISQ.TEST CHOOSECOLS CHOOSEROWS
+  COMBINA CONCAT CONFIDENCE.NORM CONFIDENCE.T COT COTH COVARIANCE.P COVARIANCE.S CSC CSCH DAYS DECIMAL EXPON.DIST
+  F.DIST F.DIST.RT F.INV F.INV.RT F.TEST FILTER FLOOR.MATH FLOOR.PRECISE FORMULATEXT GAMMA.DIST GAMMA.INV
+  GAMMALN.PRECISE GAUSS HSTACK HYPGEOM.DIST IFNA IFS IMCOSH IMCOT IMCSC IMCSCH IMSEC IMSECH IMSINH IMTAN ISFORMULA
+  ISOWEEKNUM LAMBDA LET LOGNORM.DIST LOGNORM.INV MAXIFS MINIFS NEGBINOM.DIST NORM.DIST NORM.INV NORM.S.DIST
+  NORM.S.INV PDURATION PERCENTILE.EXC PERCENTILE.INC PHI POISSON.DIST QUARTILE.EXC QUARTILE.INC REDUCE RRI SEC SECH
+  SEQUENCE SHEET SHEETS SKEW.P SORT STDEV.P STDEV.S SWITCH T.DIST T.DIST.2T T.DIST.RT T.INV T.INV.2T T.TEST TEXTJOIN
+  UNICHAR UNICODE UNIQUE VAR.P VAR.S VSTACK WEIBULL.DIST XLOOKUP XOR Z.TEST
+`.trim().split(/\s+/));
+
+/** Take Excel's file prefixes off the functions this grid has and off `LAMBDA` parameters. Text in quotes is left alone. */
+function dropExcelPrefixes(formula: string): string {
+  return formula.replace(/"(?:[^"]|"")*"|_xlpm\.|_xlfn\.(?:_xlws\.)?([A-Z][A-Z0-9.]*)/gi, (match, name?: string) => {
+    if (match[0] === '"') return match;
+    if (name === undefined) return '';
+    return EXCEL_PREFIXED_FUNCTIONS.has(name.toUpperCase()) ? name : match;
+  });
+}
+
+/**
+ * Whether a formula from a file can work here. If not, the cell gets the value
+ * the file holds for it, which is worth more than `#NAME?`: it uses a named
+ * range, or a function with a prefix `dropExcelPrefixes` left on.
+ */
+function worksHere(stored: string): boolean {
+  return unboundNames(parseInternal(stored)).length === 0
+    && !/\b_xl\w+\./i.test(stored.replace(/"(?:[^"]|"")*"/g, ''));
 }
 
 /** The longest sheet id: `DATAGRID_SHEET_ID_RE` allows 31, the length Excel allows a sheet name. */
@@ -469,12 +506,13 @@ export async function importXlsxFile(
             const b = parseA1Range(val.ref);
             if (b) spills.push(b);
           }
-          const unwrapped = unwrapDummyFunction(formula);
+          const unwrapped = dropExcelPrefixes(unwrapDummyFunction(formula));
           if (/^"[^"]*"$/.test(unwrapped)) continue;
           let stored: string;
           try {
             const sheetLookup = sheetIdToRowColIds.get(sheetId)!;
             stored = a1ToInternal('=' + unwrapped, r, c, rowIds, colIds, lookupSheetId, lookupSheetRowColIds, sheetLookup.onMissingRow, sheetLookup.onMissingCol);
+            if (!worksHere(stored)) stored = cellText(val) ?? '';
           } catch {
             stored = cellText(val) ?? '';
           }
@@ -599,7 +637,7 @@ export async function importXlsxFile(
             if (rawFormula) {
               try {
                 const sheetLookup = sheetIdToRowColIds.get(sheetId)!;
-                conditionValue = a1ToInternal('=' + rawFormula, 0, 0, rowIds, colIds, lookupSheetId, lookupSheetRowColIds, sheetLookup.onMissingRow, sheetLookup.onMissingCol);
+                conditionValue = a1ToInternal('=' + dropExcelPrefixes(rawFormula), 0, 0, rowIds, colIds, lookupSheetId, lookupSheetRowColIds, sheetLookup.onMissingRow, sheetLookup.onMissingCol);
               } catch {
                 conditionValue = rawFormula;
               }

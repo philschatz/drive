@@ -77,6 +77,18 @@ export interface ParenExpr extends Span {
   readonly expr: FormulaNode;
 }
 
+/** A bare name: a variable of `LET` or `LAMBDA`, or a name nothing defines (`#NAME?`). */
+export interface NameRef extends Span {
+  readonly type: 'name';
+  readonly name: string;
+}
+
+/** An array literal, `{1,2;3,4}`: `,` between columns, `;` between rows. */
+export interface ArrayLiteral extends Span {
+  readonly type: 'array';
+  readonly rows: readonly (readonly FormulaNode[])[];
+}
+
 export type FormulaNode =
   | NumberLiteral
   | StringLiteral
@@ -87,11 +99,14 @@ export type FormulaNode =
   | UnaryExpr
   | BinaryExpr
   | FunctionCall
-  | ParenExpr;
+  | ParenExpr
+  | NameRef
+  | ArrayLiteral;
 
 export interface FormulaAST {
   readonly type: 'formula';
   readonly body: FormulaNode;
+  /** The text the spans of the nodes point into. Serializing copies from it. */
   readonly source: string;
 }
 
@@ -104,9 +119,13 @@ export type TokenType =
   | 'ERROR'
   | 'CELL_REF'
   | 'FUNCTION_NAME'
+  | 'NAME'
   | 'LPAREN'
   | 'RPAREN'
+  | 'LBRACE'
+  | 'RBRACE'
   | 'COMMA'
+  | 'SEMICOLON'
   | 'COLON'
   | 'PLUS'
   | 'MINUS'

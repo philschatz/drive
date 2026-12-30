@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import type { Dispatch, StateUpdater } from 'preact/hooks';
 import { subscribeQuery } from '../../worker-api';
 import { createHfBridge } from './hf-bridge';
-import type { HfBridge, MCResults, CondFormatResults, ValidationLists } from './hf-bridge';
+import type { HfBridge, MCResults, CondFormatResults, ValidationLists, SheetSizes } from './hf-bridge';
 import { sortedEntries } from './helpers';
 import type { ChartDataMap } from './charts';
 
@@ -25,6 +25,7 @@ export type DataGridDocRefs = {
   computedValuesRef: { current: Map<string, string | number> };
   errorMessagesRef: { current: Map<string, string> };
   spillTargetsRef: { current: Set<string> };
+  cutOffRef: { current: SheetSizes };
   condFormatResultsRef: { current: CondFormatResults | null };
   /** ruleId → choices, from the worker (sheet.dataValidations). */
   validationListsRef: { current: ValidationLists };
@@ -68,7 +69,7 @@ export function useDataGridDoc(opts: {
   const { docId, initialSheetId, history, onHeadsUpdate } = opts;
   const { setCurrentSheetId, setRawDoc, setGridName, setMcResults, setTick } = opts;
   const {
-    hfBridgeRef, computedValuesRef, errorMessagesRef, spillTargetsRef,
+    hfBridgeRef, computedValuesRef, errorMessagesRef, spillTargetsRef, cutOffRef,
     condFormatResultsRef, validationListsRef, chartDataRef, activeSheetRef, activeSheetUnsubRef, docMetaRef,
   } = opts.refs;
 
@@ -100,10 +101,11 @@ export function useDataGridDoc(opts: {
     // Set up HF bridge for formula evaluation
     const bridge = createHfBridge(subscribeQuery);
     hfBridgeRef.current = bridge;
-    const unsubValues = bridge.onComputedValues((values, spillTargets, errors) => {
+    const unsubValues = bridge.onComputedValues((values, spillTargets, errors, cutOff) => {
       computedValuesRef.current = values;
       errorMessagesRef.current = errors;
       spillTargetsRef.current = spillTargets;
+      cutOffRef.current = cutOff;
       if (mounted) setTick(t => t + 1);
     });
     const unsubMC = bridge.onMCResults((results) => {

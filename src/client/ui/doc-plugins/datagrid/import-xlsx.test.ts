@@ -10,7 +10,9 @@ import ExcelJS from 'exceljs';
 
 jest.mock('../../worker-api');
 import * as api from '../../worker-api';
-import { importXlsxFile, coalesceRects, cellText, sheetIdsFromNames } from './import-xlsx';
+import { HyperFormula } from 'hyperformula';
+import { importXlsxFile, coalesceRects, cellText, sheetIdsFromNames, EXCEL_PREFIXED_FUNCTIONS } from './import-xlsx';
+import { registerCustomFunctions } from './hf-functions';
 import { validateDocument } from '../../../../shared/schemas';
 import { DATAGRID_SHEET_ID_RE } from '../../../../shared/schemas/datagrid';
 
@@ -322,5 +324,33 @@ describe('cellText', () => {
     expect(cellText('')).toBeNull();
     expect(cellText(null)).toBeNull();
     expect(cellText({})).toBeNull();
+  });
+});
+
+describe('formulas with Excel\'s file prefixes', () => {
+  beforeEach(() => mock.__reset());
+
+  async function imported(formula: string): Promise<string | undefined> {
+    const file = await workbookFile(wb => {
+      wb.addWorksheet('Data').getCell('A1').value = { formula, result: 'cached' } as any;
+    });
+    const id = await importXlsxFile(file, () => {});
+    return (Object.values(mock.__getDoc(id).sheets)[0] as any).cells['r1:c1']?.value;
+  }
+
+  it('drops the prefixes of names and functions this grid has, but not inside text', async () => {
+    expect(await imported('_xlfn.LET(_xlpm.a, 1, _xlpm.a)')).toBe('=LET(a, 1, a)');
+    expect(await imported('_xlfn._xlws.SORT(B1:B2)&"_xlfn.LET"')).toBe('=SORT({R[r1]C[c2]}:{R[r2]C[c2]})&"_xlfn.LET"');
+  });
+
+  it('keeps the value Excel computed where the formula would not work here', async () => {
+    expect(await imported('_xlfn.BYROW(B1:C2, _xlfn.LAMBDA(_xlpm.r, SUM(_xlpm.r)))')).toBe('cached');
+    expect(await imported('Tax_Rate*2')).toBe('cached');
+  });
+
+  it('lists only functions the engine has', () => {
+    registerCustomFunctions();
+    const known = new Set(HyperFormula.getRegisteredFunctionNames('enGB'));
+    expect([...EXCEL_PREFIXED_FUNCTIONS].filter(name => !known.has(name))).toEqual([]);
   });
 });

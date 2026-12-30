@@ -7,8 +7,9 @@
  * cross-sheet dependencies.
  */
 
-import HyperFormula, { CellValueDetailedType } from 'hyperformula';
-import { registerCustomFunctions, getDistributionRegistry, clearDistributionRegistry, hfConfig, addGoogleSheetsNamedExpressions } from './hf-functions';
+import { CellValueDetailedType, type HyperFormula, type SimpleCellAddress } from 'hyperformula';
+import { registerCustomFunctions, getDistributionRegistry, clearDistributionRegistry, buildEngine, currentDay } from './hf-functions';
+import { settleDynamicArrays } from './hf-lambda';
 import { buildSheetData, cellToHfValue, sortedEntries, internalToA1, a1ToInternal } from './helpers';
 import { runMonteCarlo, type MCResults } from './monte-carlo';
 import { sampleDistribution, computeStats, type DistributionInfo, type DistributionStats } from './distributions';
@@ -244,6 +245,10 @@ function unsubscribe(subId: number) {
 // HF sheet index i ↔ document sheetId. Set on every full rebuild; stays valid
 // across incremental (non-structural) updates so evaluateAndPost can map results.
 let sheetOrder: string[] = [];
+/** The day the workbook was built. `TODAY()` is evaluated then, and not on every edit. */
+let builtOn = '';
+/** Cells that showed `#SPILL!` when results were last posted: an edit may have made room. */
+let blockedSpills: SimpleCellAddress[] = [];
 
 const sheetNameLookupFor = (merged: Map<string, SheetInfo>) => (id: string) => merged.get(id)?.name;
 const sheetRowColLookupFor = (merged: Map<string, SheetInfo>) => (id: string) => {
@@ -287,8 +292,9 @@ function buildWorkbook(): boolean {
 
   hf?.destroy();
   clearDistributionRegistry();
-  hf = HyperFormula.buildFromSheets(sheetsHfData, hfConfig);
-  addGoogleSheetsNamedExpressions(hf);
+  hf = buildEngine(sheetsHfData);
+  builtOn = currentDay();
+  blockedSpills = [];
   sheetOrder = order;
 
   // Work around HyperFormula's build-phase array analysis: formulas containing
@@ -325,9 +331,11 @@ function buildWorkbook(): boolean {
  * incremental setCellContents API (no destroy/rebuild → no full re-parse). All
  * changes must target the given already-built sheet. Returns false if any change
  * can't be resolved to a known HF address, so the caller can fall back to rebuild.
+ * So it does once the day has changed since the build: `TODAY()` must be read again.
  */
 function applyIncrementalCells(sheetId: string, cellKeys: string[]): boolean {
-  if (!hf || cellKeys.length === 0) return !!hf;
+  if (!hf || builtOn !== currentDay()) return false;
+  if (cellKeys.length === 0) return true;
   const merged = getMergedSheetData();
   const info = merged.get(sheetId);
   if (!info) return false;
@@ -366,6 +374,8 @@ function applyIncrementalCells(sheetId: string, cellKeys: string[]): boolean {
  */
 function evaluateAndPost(runMC: boolean) {
   if (!hf) return;
+  settleDynamicArrays(hf, blockedSpills);
+  blockedSpills = [];
   const merged = getMergedSheetData();
 
   // Evaluate all formula cells and collect results
@@ -381,6 +391,7 @@ function evaluateAndPost(runMC: boolean) {
         const cell = info.cells[cellKey];
         if (cell?.value?.startsWith('=')) {
           const { value: computed, errorMessage } = formatCellValue({ sheet: si, col, row });
+          if (computed === '#SPILL!') blockedSpills.push({ sheet: si, col, row });
           if (computed != null) {
             const fullKey = `${sid}:${cellKey}`;
             values[fullKey] = computed;
@@ -394,6 +405,8 @@ function evaluateAndPost(runMC: boolean) {
   // Detect spill targets (cells that receive array formula results).
   // Use HF's sheet dimensions since spilling can expand the grid beyond the document's row/col count.
   const spillTargetKeys: string[] = [];
+  // Sheets too small for a spill on them, with the size they would need.
+  const cutOff: Record<string, { rows: number; cols: number }> = {};
   for (let si = 0; si < sheetOrder.length; si++) {
     const sid = sheetOrder[si];
     const info = merged.get(sid);
@@ -409,7 +422,16 @@ function evaluateAndPost(runMC: boolean) {
         const cellType = hf.getCellType({ sheet: si, col, row });
         if (cellType === 'ARRAY') {
           // Map HF indices back to document IDs; skip if beyond document grid
-          if (row >= info.rows.length || col >= info.cols.length) continue;
+          if (row >= info.rows.length || col >= info.cols.length) {
+            // Blanks do not count, nor errors: neither is a result someone misses.
+            const lost = hf.getCellValue({ sheet: si, col, row });
+            if (lost !== null && lost !== '' && typeof lost !== 'object') {
+              const need = (cutOff[sid] ??= { rows: info.rows.length, cols: info.cols.length });
+              need.rows = Math.max(need.rows, row + 1);
+              need.cols = Math.max(need.cols, col + 1);
+            }
+            continue;
+          }
           const { value: computed, errorMessage } = formatCellValue({ sheet: si, col, row });
           if (computed != null) {
             const cellKey = `${info.rows[row]}:${info.cols[col]}`;
@@ -423,7 +445,7 @@ function evaluateAndPost(runMC: boolean) {
     }
   }
 
-  (self as any).postMessage({ type: 'computed-values', values, spillTargets: spillTargetKeys, errors });
+  (self as any).postMessage({ type: 'computed-values', values, spillTargets: spillTargetKeys, errors, cutOff });
 
   // Evaluate conditional format custom formulas
   if (pendingCondFormatRules.length > 0) {

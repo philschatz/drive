@@ -643,7 +643,7 @@ describe('HyperFormula array spill', () => {
   });
 
   it('expands whole-column wildcard refs for HyperFormula via buildSheetData', () => {
-    const { addGoogleSheetsNamedExpressions, hfConfig } = require('./hf-functions');
+    const { buildEngine } = require('./hf-functions');
 
     const mainRows = ['r0', 'r1', 'r2'];
     const mainCols = ['c0', 'c1', 'c2', 'c3', 'c4', 'c5'];
@@ -687,11 +687,10 @@ describe('HyperFormula array spill', () => {
     // Should NOT have bare column refs
     expect(formulaForHF).not.toMatch(/:\$[A-Z]+[,)]/);
 
-    const hf = HyperFormula.buildFromSheets({
+    const hf = buildEngine({
       'Sheet1': mainData,
       'Categories': catData,
-    }, hfConfig);
-    addGoogleSheetsNamedExpressions(hf);
+    });
 
     const result = hf.getCellValue({ sheet: 0, col: 5, row: 2 });
     expect(result).toBe('grocery:safeway');
@@ -700,7 +699,7 @@ describe('HyperFormula array spill', () => {
   });
 
   it('concrete cross-sheet ranges with 1642 rows', () => {
-    const { addGoogleSheetsNamedExpressions, hfConfig } = require('./hf-functions');
+    const { buildEngine } = require('./hf-functions');
 
     const mainRows = Array.from({ length: 5 }, (_, i) => 'r' + i);
     const mainCols = Array.from({ length: 6 }, (_, i) => 'c' + i);
@@ -736,11 +735,10 @@ describe('HyperFormula array spill', () => {
     const formulaForHF = mainData[2][5] as string;
     expect(formulaForHF).not.toContain('#REF');
 
-    const hf = HyperFormula.buildFromSheets({
+    const hf = buildEngine({
       'Sheet1': mainData,
       'Categories': catData,
-    }, hfConfig);
-    addGoogleSheetsNamedExpressions(hf);
+    });
 
     const result = hf.getCellValue({ sheet: 0, col: 5, row: 2 });
     expect(result).toBe('grocery:safeway');
@@ -749,7 +747,7 @@ describe('HyperFormula array spill', () => {
   });
 
   it('custom SEARCH handles large ranges iteratively without stack overflow', () => {
-    const { registerCustomFunctions, hfConfig, addGoogleSheetsNamedExpressions } = require('./hf-functions');
+    const { registerCustomFunctions, buildEngine } = require('./hf-functions');
     registerCustomFunctions();
 
     // Build a Categories sheet with 2000 rows to verify no stack overflow
@@ -758,13 +756,12 @@ describe('HyperFormula array spill', () => {
     // Put "safeway" at row 500
     catData[500] = ['safeway', 'grocery:safeway'];
 
-    const hf = HyperFormula.buildFromSheets({
+    const hf = buildEngine({
       'Sheet1': [
         ['SAFEWAY STORE #1234', null, '=INDEX(Categories!B1:B2000,MATCH(TRUE(),SEARCH(Categories!A1:A2000,A1)>=1,0))'],
       ],
       'Categories': catData,
-    }, hfConfig);
-    addGoogleSheetsNamedExpressions(hf);
+    });
 
     // Should find "safeway" at row 501 and return "grocery:safeway"
     expect(hf.getCellValue({ sheet: 0, col: 2, row: 0 })).toBe('grocery:safeway');
@@ -782,10 +779,10 @@ describe('HyperFormula array spill', () => {
   });
 
   it('SPLIT works on a cell whose value comes from SEARCH/MATCH/INDEX formula', () => {
-    const { registerCustomFunctions, hfConfig, addGoogleSheetsNamedExpressions } = require('./hf-functions');
+    const { registerCustomFunctions, buildEngine } = require('./hf-functions');
     registerCustomFunctions();
 
-    const hf = HyperFormula.buildFromSheets({
+    const hf = buildEngine({
       'Sheet1': [
         [null, null, 'SAFEWAY STORE', null, 50,
          '=IF(NOT(E1>0),"IGNORED",IF(""=INDEX(Cat!B1:B4,MATCH(TRUE(),SEARCH(Cat!A1:A4,C1)>=1,0)),"UNCATEGORIZED",INDEX(Cat!B1:B4,MATCH(TRUE(),SEARCH(Cat!A1:A4,C1)>=1,0))))',
@@ -797,8 +794,7 @@ describe('HyperFormula array spill', () => {
         ['target',   'grocery:target'],
         ['costco',   'grocery:costco'],
       ],
-    }, hfConfig);
-    addGoogleSheetsNamedExpressions(hf);
+    });
 
     // F1 should resolve to "grocery:safeway"
     expect(hf.getCellValue({ sheet: 0, col: 5, row: 0 })).toBe('grocery:safeway');
@@ -837,7 +833,7 @@ describe('HyperFormula array spill', () => {
 // leaves a header row out. SUM and COUNT skip the header because it is text.
 describe('whole columns, whole rows and open-ended ranges in HyperFormula', () => {
   const HyperFormula = require('hyperformula').default;
-  const { addGoogleSheetsNamedExpressions, hfConfig } = require('./hf-functions');
+  const { buildEngine } = require('./hf-functions');
 
   const mainRows = ['r1', 'r2', 'r3', 'r4', 'r5', 'r6'];
   const mainCols = ['c1', 'c2', 'c3', 'c4'];
@@ -864,11 +860,10 @@ describe('whole columns, whole rows and open-ended ranges in HyperFormula', () =
       const [rowId, colId] = key.split(':');
       cells[key] = { value: a1ToInternal(a1, mainRows.indexOf(rowId), mainCols.indexOf(colId), mainRows, mainCols, sheetId, lines) };
     }
-    const hf = HyperFormula.buildFromSheets({
+    const hf = buildEngine({
       Main: buildSheetData(cells, mainRows, mainCols, sheetName, lines),
       Data: buildSheetData(opts.data ?? dataCells(dataRows), dataRows, dataCols, sheetName, lines),
-    }, hfConfig);
-    addGoogleSheetsNamedExpressions(hf);
+    });
     const read = (key: string) => {
       const [rowId, colId] = key.split(':');
       const v = hf.getCellValue({ sheet: 0, row: mainRows.indexOf(rowId), col: mainCols.indexOf(colId) });
@@ -914,11 +909,10 @@ describe('whole columns, whole rows and open-ended ranges in HyperFormula', () =
     // The same stored formula, after a row is added at the bottom of Data.
     const dataRows = ['x1', 'x2', 'x3', 'x4', 'x5'];
     const lines = (id: string) => (id === 'data' ? { rowIds: dataRows, colIds: dataCols } : undefined);
-    const hf = HyperFormula.buildFromSheets({
+    const hf = buildEngine({
       Main: buildSheetData({ 'r2:c4': { value: stored } }, mainRows, mainCols, sheetName, lines),
       Data: buildSheetData({ ...dataCells(dataRows), 'x5:y1': { value: '40' } }, dataRows, dataCols, sheetName, lines),
-    }, hfConfig);
-    addGoogleSheetsNamedExpressions(hf);
+    });
     expect(hf.getCellValue({ sheet: 0, row: 1, col: 3 })).toBe(4);
     hf.destroy();
   });
@@ -970,20 +964,19 @@ describe('whole columns, whole rows and open-ended ranges in HyperFormula', () =
 // then inherits.
 describe('a blank cell as the criterion of SUMIF and its family', () => {
   const HyperFormula = require('hyperformula').default;
-  const { registerCustomFunctions, hfConfig, addGoogleSheetsNamedExpressions } = require('./hf-functions');
+  const { registerCustomFunctions, buildEngine } = require('./hf-functions');
 
   /** A1:B4 hold key and value, C1 is empty, D1 is `=""`; `formulas` go in E1 onwards. */
   function evaluate(formulas: string[]) {
     registerCustomFunctions();
-    const hf = HyperFormula.buildFromSheets({
+    const hf = buildEngine({
       Sheet1: [
         ['a', 1, null, '=""', ...formulas],
         [null, 2],
         [0, 4],
         ['x', 8],
       ],
-    }, hfConfig);
-    addGoogleSheetsNamedExpressions(hf);
+    });
     const values = formulas.map((_, i) => {
       const v = hf.getCellValue({ sheet: 0, row: 0, col: 4 + i });
       return v && typeof v === 'object' ? (v as any).value : v;
@@ -1330,6 +1323,13 @@ describe('rewriteFormulaForDeletion', () => {
       '={R[r0]C[c0]}+{R[r2]C[c0]}',
       new Set(['r2']), new Set(), rowIds, colIds,
     )).toBe('={R[r0]C[c0]}+#REF!');
+  });
+
+  it('replaces a ref inside an array literal and keeps the line breaks around it', () => {
+    expect(rewriteFormulaForDeletion(
+      '=VSTACK(\n  {"a", {R[r2]C[c0]}},\n  {{R[r0]C[c0]}, 1})',
+      new Set(['r2']), new Set(), rowIds, colIds,
+    )).toBe('=VSTACK(\n  {"a", #REF!},\n  {{R[r0]C[c0]}, 1})');
   });
 
   it('shrinks range when end row is deleted', () => {

@@ -454,6 +454,38 @@ describe('fill and paste keep whole columns, whole rows and open-ended ranges', 
     runCommand('paste', state, ctx);
     expect(doc.sheets.s1.cells['r3:c0']).toEqual({ value: '=SUM({R[r0]C[c2]}:{R[r0]C[c2]})' });
   });
+
+  const pasteText = (text: string, sheetsMeta: any = null) => {
+    const { doc, state, ctx } = grid({}, {
+      selectedCell: [0, 0],
+      clipboard: null,
+      pasteEvent: { clipboardData: { getData: (type: string) => (type === 'text/plain' ? text : '') } },
+    });
+    ctx.sheetsMeta = sheetsMeta;
+    runCommand('paste', state, ctx);
+    return doc.sheets.s1.cells;
+  };
+
+  it('a formula written over several lines is one cell', () => {
+    expect(pasteText('=LET(\r\n\ta, B1,\r\n\ta + 1)\r\n')).toEqual({
+      'r0:c0': { value: '=LET(\n\ta, {R[r0]C[c1]},\n\ta + 1)' },
+    });
+  });
+
+  it('a column of formulas is still a column', () => {
+    expect(pasteText('=B1\n=SUM(B2)')).toEqual({
+      'r0:c0': { value: '={R[r0]C[c1]}' }, 'r1:c0': { value: '=SUM({R[r1]C[c1]})' },
+    });
+  });
+
+  it('a pasted formula finds the sheet it names', () => {
+    const meta = { s1: { name: 'S', index: 1 }, s2: { name: 'Credit', index: 2, rows: ['x0'], cols: ['y0'] } };
+    expect(pasteText('=SUM(credit!A:A)', meta)).toEqual({ 'r0:c0': { value: '=SUM({C[y0]S{s2}}:{C[y0]S{s2}})' } });
+  });
+
+  it('a formula that cannot be read is kept as it was pasted', () => {
+    expect(pasteText('=SUM(B1\tnext')).toEqual({ 'r0:c0': { value: '=SUM(B1' }, 'r0:c1': { value: 'next' } });
+  });
 });
 
 // ── linePlugin factory (4.1) ─────────────────────────────────────────────────

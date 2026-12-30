@@ -3,6 +3,17 @@ import type { Token } from './formula-ast';
 
 // ─── Lexer ───────────────────────────────────────────────────────────────────
 
+// The names HyperFormula's own lexer accepts: `LOG10`, `STDEV.S`, `showEnded`.
+const IDENTIFIER = /^[A-Za-z\u00C0-\u02AF_][A-Za-z0-9\u00C0-\u02AF_.]*/;
+// Words HyperFormula reads as a cell, whatever they were meant to be. The ones
+// that are a cell were converted before this runs, so what is left is one that
+// is not (`rate2024`, column RATE).
+const CELL_SHAPED = /^(?:[A-Za-z]+\d+|r\d*c\d*)$/i;
+
+function isWhitespace(ch: string): boolean {
+  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r';
+}
+
 export function tokenize(formula: string): Token[] {
   const tokens: Token[] = [];
   let i = 0;
@@ -15,7 +26,7 @@ export function tokenize(formula: string): Token[] {
 
   while (i < len) {
     // Skip whitespace
-    if (formula[i] === ' ' || formula[i] === '\t') {
+    if (isWhitespace(formula[i])) {
       i++;
       continue;
     }
@@ -100,10 +111,10 @@ export function tokenize(formula: string): Token[] {
       continue;
     }
 
-    // Canonical cell ref: {R{id}C{id}}, {C{id}} (whole-column), {R{id}} (whole-row)
+    // Canonical cell ref: {R{id}C{id}}, {C{id}} (whole-column), {R{id}} (whole-row).
+    // Any other `{` opens an array literal, `{ROUND(A1),2}` among them.
     if (ch === '{') {
-      const next = i + 1 < len ? formula[i + 1] : '';
-      if (next === 'R' || next === 'C') {
+      if (/^\{[RC][{[]/.test(formula.slice(i, i + 3))) {
         const refStart = i;
         i++; // skip '{'
 
@@ -148,39 +159,32 @@ export function tokenize(formula: string): Token[] {
         tokens.push({ type: 'CELL_REF', value, start: refStart, end: i });
         continue;
       }
-      throw new FormulaParseError(`Unexpected character '{'`, i);
+      tokens.push({ type: 'LBRACE', value: '{', start, end: i + 1 });
+      i++;
+      continue;
     }
 
-    // Dollar sign or letter: BOOLEAN or FUNCTION_NAME
-    if (ch === '$' || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) {
-      const rest = formula.slice(i);
-
-      // Try function name or boolean: [A-Z]+
-      const nameMatch = rest.match(/^[A-Z]+/i);
-      if (nameMatch) {
-        const name = nameMatch[0].toUpperCase();
-        // Check if followed by '(' → function name (even for TRUE/FALSE, which are valid 0-arg functions)
-        let peek = i + name.length;
-        while (peek < len && (formula[peek] === ' ' || formula[peek] === '\t')) peek++;
-        if (peek < len && formula[peek] === '(') {
-          tokens.push({ type: 'FUNCTION_NAME', value: name, start, end: i + name.length });
-          i += name.length;
-          continue;
-        }
-        if (name === 'TRUE' || name === 'FALSE') {
-          tokens.push({ type: 'BOOLEAN', value: name, start, end: i + name.length });
-          i += name.length;
-          continue;
-        }
-      }
-
-      // Lone '$' or unrecognized letter sequence
-      throw new FormulaParseError(`Unexpected character '${ch}'`, i);
+    // A word: FUNCTION_NAME, BOOLEAN or NAME
+    const word = formula.slice(i).match(IDENTIFIER)?.[0];
+    if (word) {
+      const end = i + word.length;
+      // Followed by '(' it is a function name, TRUE and FALSE too (valid 0-arg functions).
+      let peek = end;
+      while (peek < len && isWhitespace(formula[peek])) peek++;
+      const upper = word.toUpperCase();
+      if (formula[peek] === '(') tokens.push({ type: 'FUNCTION_NAME', value: upper, start, end });
+      else if (upper === 'TRUE' || upper === 'FALSE') tokens.push({ type: 'BOOLEAN', value: upper, start, end });
+      else if (CELL_SHAPED.test(word)) throw new FormulaParseError(`'${word}' is not a cell or a name`, i);
+      else tokens.push({ type: 'NAME', value: word, start, end });
+      i = end;
+      continue;
     }
 
     // Single/multi-char operators and punctuation
     if (ch === '(') { tokens.push({ type: 'LPAREN', value: '(', start, end: i + 1 }); i++; continue; }
     if (ch === ')') { tokens.push({ type: 'RPAREN', value: ')', start, end: i + 1 }); i++; continue; }
+    if (ch === '}') { tokens.push({ type: 'RBRACE', value: '}', start, end: i + 1 }); i++; continue; }
+    if (ch === ';') { tokens.push({ type: 'SEMICOLON', value: ';', start, end: i + 1 }); i++; continue; }
     if (ch === ',') { tokens.push({ type: 'COMMA', value: ',', start, end: i + 1 }); i++; continue; }
     if (ch === ':') { tokens.push({ type: 'COLON', value: ':', start, end: i + 1 }); i++; continue; }
     if (ch === '+') { tokens.push({ type: 'PLUS', value: '+', start, end: i + 1 }); i++; continue; }

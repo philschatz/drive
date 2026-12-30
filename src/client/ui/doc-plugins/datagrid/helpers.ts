@@ -1,5 +1,5 @@
 import type { FormulaNode, CellRef, ErrorLiteral, FormulaNotation } from './formula-parser';
-import { parseInternal, serialize, serializeA1, serializeR1C1, parseFormula, mapFormulaNodes } from './formula-parser';
+import { parseInternal, serialize, serializeA1, serializeR1C1, parseFormula, mapFormulaNodes, FormulaParseError } from './formula-parser';
 
 /** Sort map entries by their float index. */
 export function sortedEntries<T extends { index: number }>(map: Record<string, T>): [string, T][] {
@@ -69,6 +69,19 @@ export function a1ToInternal(
     notation,
   );
   return serialize(ast);
+}
+
+/**
+ * `a1ToInternal`, for text nobody is there to correct (a paste, a fill): a
+ * formula that can't be read is kept as it is, and its cell shows `#ERROR!`.
+ */
+export function a1ToInternalOrText(...args: Parameters<typeof a1ToInternal>): string {
+  try {
+    return a1ToInternal(...args);
+  } catch (err) {
+    if (err instanceof FormulaParseError) return args[0];
+    throw err;
+  }
 }
 
 /**
@@ -471,6 +484,11 @@ export function rewriteFormulaForDeletion(
           const args = n.args.map(map);
           if (args.every((a, i) => a === n.args[i])) return n;
           return { ...n, args };
+        }
+        case 'array': {
+          const rows = n.rows.map(row => row.map(map));
+          if (rows.every((row, r) => row.every((item, c) => item === n.rows[r][c]))) return n;
+          return { ...n, rows };
         }
         case 'paren': {
           const expr = map(n.expr);

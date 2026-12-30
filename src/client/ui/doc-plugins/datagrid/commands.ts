@@ -1,9 +1,9 @@
 import {
-  sortedEntries, shortId, a1ToInternal, internalToR1C1,
+  sortedEntries, shortId, a1ToInternalOrText, internalToR1C1,
   updateFormulasForDeletion, generateAutofillValues, getAutofillSourceValues,
 } from './helpers';
 import {
-  buildClipboardData, writeClipboard, parseHtmlClipboardCells,
+  buildClipboardData, writeClipboard, parseHtmlClipboardCells, parseTextClipboard,
   getEffectiveRange, type ClipboardEntry, type CellRange,
 } from './clipboard';
 import type { DataGridDocument, DataGridCellFormat } from '../../../../shared/schemas/datagrid';
@@ -256,6 +256,24 @@ function ctxSheet(ctx: GridCommandContext) {
 // Paste helpers (shared by the internal and external paste paths)
 // ============================================================
 
+/** What a formula needs to name another sheet, both ways round. Empty without `sheetsMeta`. */
+function crossSheetLookups({ sheetsMeta }: GridCommandContext): {
+  sheetNameLookup?: (sheetId: string) => string | undefined;
+  lookupSheetId?: (name: string) => string | undefined;
+  lookupSheetRowColIds?: (sheetId: string) => { rowIds: string[]; colIds: string[] } | undefined;
+} {
+  if (!sheetsMeta) return {};
+  const idByName = new Map(Object.entries(sheetsMeta).map(([id, s]) => [s.name.toLowerCase(), id]));
+  return {
+    sheetNameLookup: sheetId => sheetsMeta[sheetId]?.name,
+    lookupSheetId: name => idByName.get(name.toLowerCase()),
+    lookupSheetRowColIds: sheetId => {
+      const s = sheetsMeta[sheetId];
+      return s?.rows && s.cols ? { rowIds: s.rows, colIds: s.cols } : undefined;
+    },
+  };
+}
+
 /**
  * Convert raw pasted values into stored cell writes at the destination (VISIBLE
  * indices), appending new rows/cols when the paste extends past the sheet. Cell
@@ -301,6 +319,7 @@ function planCellWrites(
   const refRowIds = [...fullRowIds, ...newRowIds];
   const refColIds = [...fullColIds, ...newColIds];
 
+  const { lookupSheetId, lookupSheetRowColIds } = crossSheetLookups(ctx);
   const cellWrites: Array<[string, string]> = [];
   for (let dr = 0; dr < rows.length; dr++) {
     for (let dc = 0; dc < rows[dr].length; dc++) {
@@ -312,8 +331,8 @@ function planCellWrites(
       const val = rows[dr][dc];
       const isR1C1 = typeof r1c1 === 'boolean' ? r1c1 : !!r1c1[dr]?.[dc];
       const stored = val.startsWith('=')
-        ? a1ToInternal(val, refRowIds.indexOf(rowId), refColIds.indexOf(colId), refRowIds, refColIds,
-            undefined, undefined, undefined, undefined, isR1C1 ? 'r1c1' : 'auto')
+        ? a1ToInternalOrText(val, refRowIds.indexOf(rowId), refColIds.indexOf(colId), refRowIds, refColIds,
+            lookupSheetId, lookupSheetRowColIds, undefined, undefined, isR1C1 ? 'r1c1' : 'auto')
         : val;
       cellWrites.push([`${rowId}:${colId}`, stored]);
     }
@@ -559,7 +578,7 @@ const clipboardPlugin: GridPlugin = {
             if (html) ({ rows, r1c1 } = parseHtmlClipboardCells(html) ?? { rows: null, r1c1: undefined });
             if (!rows) {
               const text = pe.clipboardData.getData('text/plain');
-              if (text) rows = text.split('\n').map(l => l.split('\t'));
+              if (text) rows = parseTextClipboard(text);
             }
             if (rows?.length) { doPaste(rows, r1c1); return; }
           }
@@ -576,13 +595,13 @@ const clipboardPlugin: GridPlugin = {
                 }
                 if (!rows && item.types.includes('text/plain')) {
                   const text = await (await item.getType('text/plain')).text();
-                  if (text) rows = text.split('\n').map(l => l.split('\t'));
+                  if (text) rows = parseTextClipboard(text);
                 }
               }
             } catch {
               try {
                 const text = await navigator.clipboard.readText();
-                if (text) { rows = text.split('\n').map(l => l.split('\t')); r1c1 = undefined; }
+                if (text) { rows = parseTextClipboard(text); r1c1 = undefined; }
               } catch (err) {
                 // Expected when the clipboard-read prompt is refused (or never
                 // shown, as in headless Chromium): the paste just does nothing.
@@ -1386,7 +1405,7 @@ export function commitAutofill(
   sourceRange: CellRange,
   fillRange: CellRange,
 ): void {
-  const { sheet: doc, mutate, setSelectionAnchor, setSelectedCell, currentSheetId, sheetsMeta } = ctx;
+  const { sheet: doc, mutate, setSelectionAnchor, setSelectedCell, currentSheetId } = ctx;
   if (!doc) return;
   const sh = ctxSheet(ctx);
 
@@ -1398,22 +1417,7 @@ export function commitAutofill(
   const visRowIds = ctx.visibleRowIds;
   const visColIds = ctx.visibleColIds;
 
-  // Build cross-sheet lookup functions for formula conversion
-  const sheetNameLookup = sheetsMeta
-    ? (sheetId: string) => sheetsMeta[sheetId]?.name
-    : undefined;
-  const nameToIdMap = new Map<string, string>();
-  if (sheetsMeta) {
-    for (const [id, s] of Object.entries(sheetsMeta)) nameToIdMap.set(s.name, id);
-  }
-  const lookupSheetId = nameToIdMap.size > 0 ? (name: string) => nameToIdMap.get(name) : undefined;
-  const lookupSheetRowColIds = sheetsMeta
-    ? (sheetId: string) => {
-      const s = sheetsMeta[sheetId];
-      if (!s?.rows || !s?.cols) return undefined;
-      return { rowIds: s.rows, colIds: s.cols };
-    }
-    : undefined;
+  const { sheetNameLookup, lookupSheetId, lookupSheetRowColIds } = crossSheetLookups(ctx);
 
   const isVertical = fillRange.minCol === sourceRange.minCol && fillRange.maxCol === sourceRange.maxCol;
   const axis: 'row' | 'col' = isVertical ? 'row' : 'col';
@@ -1464,7 +1468,7 @@ export function commitAutofill(
       const colId = visColIds[visC];
       // A formula here is the R1C1 made above, so `C1` in it is a whole column.
       const stored = val.startsWith('=')
-        ? a1ToInternal(val, fullRowIds.indexOf(rowId), fullColIds.indexOf(colId), fullRowIds, fullColIds,
+        ? a1ToInternalOrText(val, fullRowIds.indexOf(rowId), fullColIds.indexOf(colId), fullRowIds, fullColIds,
             lookupSheetId, lookupSheetRowColIds, undefined, undefined, 'r1c1')
         : val;
       cellWrites.push([`${rowId}:${colId}`, stored]);

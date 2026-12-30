@@ -1,5 +1,6 @@
 import { colIndexToLetter } from './helpers';
-import type { CellRef, CellRefPart, FormulaAST, FormulaNode, RangeRef } from './formula-ast';
+import { childNodes, mapFormulaNodes } from './formula-refs';
+import type { CellRef, CellRefPart, FormulaAST, RangeRef } from './formula-ast';
 
 // ─── Serializer (internal format) ────────────────────────────────────────────
 
@@ -7,29 +8,69 @@ function serializePart(part: CellRefPart): string {
   return part.relative ? `[${part.id}]` : `{${part.id}}`;
 }
 
-function serializeNode(node: FormulaNode): string {
-  switch (node.type) {
-    case 'number': return node.raw;
-    case 'string': return node.raw;
-    case 'boolean': return node.value ? 'TRUE' : 'FALSE';
-    case 'error': return node.errorType;
-    case 'cellRef': {
-      const s = node.sheet ? `S{${node.sheet.id}}` : '';
-      const rPart = node.row.id === '*' ? '' : `R${serializePart(node.row)}`;
-      const cPart = node.col.id === '*' ? '' : `C${serializePart(node.col)}`;
-      return `{${rPart}${cPart}${s}}`;
+function serializeRef(node: CellRef | RangeRef): string {
+  if (node.type === 'range') return serializeRef(node.from) + ':' + serializeRef(node.to);
+  const s = node.sheet ? `S{${node.sheet.id}}` : '';
+  const rPart = node.row.id === '*' ? '' : `R${serializePart(node.row)}`;
+  const cPart = node.col.id === '*' ? '' : `C${serializePart(node.col)}`;
+  return `{${rPart}${cPart}${s}}`;
+}
+
+/**
+ * Write a formula out again with its references rendered by `ref`.
+ *
+ * Everything else is copied from the source, so a formula keeps the spacing and
+ * line breaks it was typed with. Only function names and booleans are changed,
+ * to upper case, and not the call of a name the formula itself uses as a name:
+ * `col(9)` after `LET(col, LAMBDA(…), …)` stays as typed.
+ *
+ * `compact` leaves out the whitespace between tokens, for HyperFormula.
+ */
+function renderFormula(ast: FormulaAST, ref: (node: CellRef | RangeRef) => string, compact = false): string {
+  const names = new Set<string>();
+  mapFormulaNodes<void>(ast.body, (node, map) => {
+    if (node.type === 'name') names.add(node.name.toLowerCase());
+    else childNodes(node).forEach(map);
+  });
+
+  let out = '';
+  let at = 0;
+  const copyTo = (end: number) => {
+    const text = ast.source.slice(at, end);
+    out += compact ? text.replace(/[ \t\r\n]+/g, '') : text;
+    at = end;
+  };
+  const put = (start: number, end: number, text: string) => {
+    copyTo(start);
+    out += text;
+    at = end;
+  };
+
+  // Children come in source order, so the pieces do too.
+  mapFormulaNodes<void>(ast.body, (node, map) => {
+    switch (node.type) {
+      case 'cellRef':
+      case 'range': put(node.start, node.end, ref(node)); break;
+      case 'error': put(node.start, node.end, node.errorType); break;
+      case 'boolean': put(node.start, node.end, node.value ? 'TRUE' : 'FALSE'); break;
+      // Whitespace inside a string is part of it.
+      case 'string': put(node.start, node.end, node.raw); break;
+      case 'function': {
+        const end = node.start + node.name.length;
+        if (!names.has(node.name.toLowerCase())) put(node.start, end, node.name);
+        node.args.forEach(map);
+        break;
+      }
+      default: childNodes(node).forEach(map);
     }
-    case 'range': return serializeNode(node.from) + ':' + serializeNode(node.to);
-    case 'unary': return node.operator + serializeNode(node.operand);
-    case 'binary': return serializeNode(node.left) + node.operator + serializeNode(node.right);
-    case 'function': return node.name + '(' + node.args.map(serializeNode).join(',') + ')';
-    case 'paren': return '(' + serializeNode(node.expr) + ')';
-  }
+  });
+  copyTo(ast.source.length);
+  return out;
 }
 
 /** Serialize an AST to internal format: {R{id}C{id}} / {R[id]C[id]}. */
 export function serialize(ast: FormulaAST): string {
-  return '=' + serializeNode(ast.body);
+  return renderFormula(ast, serializeRef);
 }
 
 // ─── Serialize to A1 format ──────────────────────────────────────────────────
@@ -94,35 +135,6 @@ function resolveRef(
     sheetPrefix = quoteSheetName(name) + '!';
   }
   return { rowIdx, colIdx, isWholeCol, isWholeRow, sheetPrefix, totalRows: effectiveTotalRows, totalCols: effectiveTotalCols };
-}
-
-/** Shared walker for A1/R1C1/canonical renderers; `ref`/`range` are the per-format pieces. */
-function serializeNodeFmt(
-  node: FormulaNode,
-  ref: (node: CellRef, resolved: ResolvedRef) => string,
-  range: (node: RangeRef, map: (n: FormulaNode) => string) => string,
-  cellRow: number, cellCol: number,
-  idToRowIndex: (id: string) => number | undefined,
-  idToColIndex: (id: string) => number | undefined,
-  sheetNameLookup?: (sheetId: string) => string | undefined,
-  sheetRowColLookup?: SheetRowColLookup,
-  totalRows?: number,
-  totalCols?: number,
-): string {
-  const map = (n: FormulaNode) => serializeNodeFmt(n, ref, range, cellRow, cellCol, idToRowIndex, idToColIndex, sheetNameLookup, sheetRowColLookup, totalRows, totalCols);
-  switch (node.type) {
-    case 'cellRef': {
-      const resolved = resolveRef(node, idToRowIndex, idToColIndex, sheetNameLookup, sheetRowColLookup, totalRows, totalCols);
-      if (resolved === '#REF!') return '#REF!';
-      return ref(node, resolved);
-    }
-    case 'range': return range(node, map);
-    case 'binary': return map(node.left) + node.operator + map(node.right);
-    case 'unary': return node.operator + map(node.operand);
-    case 'function': return node.name + '(' + node.args.map(map).join(',') + ')';
-    case 'paren': return '(' + map(node.expr) + ')';
-    default: return serializeNode(node);
-  }
 }
 
 // ─── Serialize to A1 format ──────────────────────────────────────────────────
@@ -195,9 +207,10 @@ export function serializeA1(
   };
 
   // A reference that is not in a range is a single cell: which end it is does not matter.
-  const single = (node: CellRef, r: ResolvedRef) => ref(node, r, 'to');
-
-  return '=' + serializeNodeFmt(ast.body, single, range, cellRow, cellCol, idToRowIndex, idToColIndex, sheetNameLookup, sheetRowColLookup, totalRows, totalCols);
+  return renderFormula(
+    ast, node => node.type === 'range' ? range(node) : endpoint(node, 'to'),
+    totalRows !== undefined || totalCols !== undefined,
+  );
 }
 
 // ─── Serialize to R1C1 format ────────────────────────────────────────────────
@@ -229,17 +242,16 @@ export function serializeR1C1(
     return r.sheetPrefix + r1c1;
   };
 
-  const range = (node: RangeRef, map: (n: FormulaNode) => string): string => {
-    if (node.from.sheet) {
-      const fromStr = map(node.from);
-      const toStr = map(node.to);
-      // Strip the redundant sheet prefix from the second endpoint (Sheet!A1:B2,
-      // not Sheet!A1:Sheet!B2)
-      const bangIdx = toStr.indexOf('!');
-      return fromStr + ':' + (bangIdx >= 0 ? toStr.slice(bangIdx + 1) : toStr);
+  const render = (node: CellRef | RangeRef): string => {
+    if (node.type === 'cellRef') {
+      const resolved = resolveRef(node, idToRowIndex, idToColIndex, sheetNameLookup, sheetRowColLookup);
+      return resolved === '#REF!' ? '#REF!' : ref(node, resolved);
     }
-    return map(node.from) + ':' + map(node.to);
+    const from = render(node.from);
+    const to = render(node.to);
+    // The sheet is written once: Sheet!A1:B2, not Sheet!A1:Sheet!B2
+    return from + ':' + (node.from.sheet && to !== '#REF!' ? to.slice(to.indexOf('!') + 1) : to);
   };
 
-  return '=' + serializeNodeFmt(ast.body, ref, range, cellRow, cellCol, idToRowIndex, idToColIndex, sheetNameLookup, sheetRowColLookup);
+  return renderFormula(ast, render);
 }

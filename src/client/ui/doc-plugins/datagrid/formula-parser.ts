@@ -12,6 +12,8 @@ export type {
   BinaryExpr,
   FunctionCall,
   ParenExpr,
+  NameRef,
+  ArrayLiteral,
   FormulaNode,
   FormulaAST,
   TokenType,
@@ -23,4 +25,4 @@ export { parseInternal } from './formula-parse';
 export { serialize, serializeA1, serializeR1C1 } from './formula-serialize';
 export { parseFormula } from './formula-universal';
 export type { FormulaNotation } from './formula-universal';
-export { mapFormulaNodes, extractCellRefs } from './formula-refs';
+export { mapFormulaNodes, extractCellRefs, unboundNames } from './formula-refs';

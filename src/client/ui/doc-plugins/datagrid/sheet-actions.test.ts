@@ -1,6 +1,6 @@
 import {
   effectiveFrozenCount, applyFreezeCount, applyItemSize, SIZE_LIMITS, DEFAULT_ROW_HEIGHT,
-  deleteLinesChange, deleteSheetChange,
+  appendLinesChange, deleteLinesChange, deleteSheetChange,
 } from './sheet-actions';
 
 describe('effectiveFrozenCount', () => {
@@ -376,5 +376,25 @@ describe('deleteSheetChange', () => {
     run(doc, 's2');
     expect(Object.keys(doc.sheets.s1.charts)).toEqual(['b']);
     expect('charts' in doc.sheets.s3).toBe(false);       // its only chart: the map goes too
+  });
+});
+
+describe('appendLinesChange', () => {
+  // As the worker runs it: from its text alone.
+  const run = new Function('return ' + appendLinesChange.toString())() as typeof appendLinesChange;
+
+  it('adds rows and columns after the last ones', () => {
+    const doc: any = { sheets: { s1: {
+      rows: { a: { index: 1 }, b: { index: 7.5 } }, columns: { c: { index: 2, name: 'Date' } }, cells: {},
+    } } };
+    run(doc, 's1', ['x', 'y'], ['z']);
+    expect(doc.sheets.s1.rows).toEqual({ a: { index: 1 }, b: { index: 7.5 }, x: { index: 8.5 }, y: { index: 9.5 } });
+    expect(doc.sheets.s1.columns).toEqual({ c: { index: 2, name: 'Date' }, z: { index: 3, name: '' } });
+  });
+
+  it('does nothing when the sheet was deleted meanwhile', () => {
+    const doc: any = { sheets: {} };
+    run(doc, 'gone', ['x'], ['y']);
+    expect(doc).toEqual({ sheets: {} });
   });
 });

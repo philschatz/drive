@@ -193,6 +193,11 @@ export function FormulaEditor({
         // slow completion sources (e.g. under coverage instrumentation) don't drop
         // Enter/Escape/Tab presses.
         { key: 'Enter', run: (view) => { if (completionStatus(view.state) === 'active') return false; callbacksRef.current.onCommit(); return true; } },
+        // A line break in the formula, as in Sheets and Excel.
+        ...['Alt-Enter', 'Ctrl-Enter', 'Cmd-Enter'].map(key => ({
+          key,
+          run: (view: EditorView) => { view.dispatch(view.state.replaceSelection('\n'), { scrollIntoView: true }); return true; },
+        })),
         { key: 'Escape', run: (view) => { if (completionStatus(view.state) === 'active') return false; callbacksRef.current.onCancel(); return true; } },
         { key: 'Tab', run: (view) => { if (completionStatus(view.state) === 'active') return false; if (callbacksRef.current.onTab) { callbacksRef.current.onTab(); return true; } return false; } },
       ]));
@@ -213,11 +218,12 @@ export function FormulaEditor({
           updateListener,
           eventHandlers,
           EditorView.theme({
-            '&': { fontSize: '0.85rem', fontFamily: 'monospace', background: 'transparent' },
+            // Grows with the formula to about eight lines, then scrolls.
+            '&': { fontSize: '0.85rem', fontFamily: 'monospace', background: 'transparent', maxHeight: '10rem' },
             '.cm-content': { padding: '2px 0', caretColor: 'var(--md-sys-color-on-surface)' },
             '&.cm-focused': { outline: 'none' },
             '.cm-line': { padding: '0' },
-            '.cm-scroller': { overflowX: 'auto', overflowY: 'hidden' },
+            '.cm-scroller': { overflow: 'auto' },
             '.cm-placeholder': { color: 'var(--md-sys-color-on-surface-variant)' },
             '.cm-tooltip.cm-tooltip-autocomplete': { border: '1px solid var(--md-sys-color-outline-variant)', borderRadius: '4px', boxShadow: 'var(--elevation-2)', fontSize: '0.8rem', fontFamily: 'monospace', background: 'var(--md-sys-color-surface)' },
             '.cm-tooltip.cm-tooltip-autocomplete ul li': { padding: '3px 8px' },

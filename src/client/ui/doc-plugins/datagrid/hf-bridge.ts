@@ -30,6 +30,9 @@ export interface CondFormatResults {
   matches: Map<string, Set<string>>;
 }
 
+/** sheetId → the size a sheet would need to show the whole of a spill it cuts off. */
+export type SheetSizes = Record<string, { rows: number; cols: number }>;
+
 /** ruleId → the dropdown's choices (sheet.dataValidations). */
 export type ValidationLists = Map<string, string[]>;
 
@@ -43,7 +46,7 @@ export interface HfBridge {
   /** The charts being shown, whose values the worker reads from their source cells
    *  (`series`: the line ids in stacking order). An empty list stops the reads. */
   evalCharts(charts: { id: string; source: DataGridChartSource; series: string[] }[]): void;
-  onComputedValues(cb: (values: Map<string, string | number>, spillTargets: Set<string>, errors: Map<string, string>) => void): () => void;
+  onComputedValues(cb: (values: Map<string, string | number>, spillTargets: Set<string>, errors: Map<string, string>, cutOff: SheetSizes) => void): () => void;
   onMCResults(cb: (results: MCResults) => void): () => void;
   onCondFormatResults(cb: (results: CondFormatResults) => void): () => void;
   onValidationLists(cb: (lists: ValidationLists) => void): () => void;
@@ -101,7 +104,7 @@ export function createHfBridge(subscribeQuery: QuerySubscriber): HfBridge {
   };
   enginePort.start();
 
-  const valueListeners = new Set<(values: Map<string, string | number>, spillTargets: Set<string>, errors: Map<string, string>) => void>();
+  const valueListeners = new Set<(values: Map<string, string | number>, spillTargets: Set<string>, errors: Map<string, string>, cutOff: SheetSizes) => void>();
   const mcListeners = new Set<(results: MCResults) => void>();
   const cfListeners = new Set<(results: CondFormatResults) => void>();
   const dvListeners = new Set<(lists: ValidationLists) => void>();
@@ -113,7 +116,7 @@ export function createHfBridge(subscribeQuery: QuerySubscriber): HfBridge {
       const map = new Map<string, string | number>(Object.entries(msg.values));
       const spillTargets = new Set<string>(msg.spillTargets ?? []);
       const errors = new Map<string, string>(Object.entries(msg.errors ?? {}));
-      for (const cb of valueListeners) cb(map, spillTargets, errors);
+      for (const cb of valueListeners) cb(map, spillTargets, errors, msg.cutOff ?? {});
     } else if (msg.type === 'mc-results') {
       const cells = new Map<string, DistributionStats>(msg.cells);
       const sources = new Set<string>(msg.sources);

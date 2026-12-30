@@ -47,7 +47,7 @@ export function tokenizeA1(text: string): FormulaToken[] {
   let refCounter = 0;
 
   while (i < len) {
-    if (text[i] === ' ' || text[i] === '\t') { i++; continue; }
+    if (/\s/.test(text[i])) { i++; continue; }
 
     const start = i;
     const ch = text[i];
@@ -129,7 +129,7 @@ export function tokenizeA1(text: string): FormulaToken[] {
     }
 
     // Dollar sign or letter: could be cell ref, range, boolean, or function
-    if (ch === '$' || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) {
+    if (ch === '$' || ch === '_' || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) {
       const rest = text.slice(i);
 
       // Unquoted sheet prefix: SheetName!A1 or SheetName!A1:B2 or SheetName!A1:B (partial)
@@ -168,27 +168,30 @@ export function tokenizeA1(text: string): FormulaToken[] {
         }
       }
 
-      const cellMatch = rest.match(/^(\$?[A-Za-z]+\$?\d+)(?::(\$?[A-Za-z]+\$?\d+|\$?[A-Za-z]+))?/);
+      // Before the cell references: `LOG10(` starts with one.
+      const funcMatch = rest.match(/^[A-Za-z_][\w.]*(?=\s*\()/);
+      if (funcMatch) {
+        tokens.push({ type: 'function', start, end: i + funcMatch[0].length });
+        i += funcMatch[0].length;
+        continue;
+      }
+
+      const cellMatch = rest.match(/^(\$?[A-Za-z]+\$?\d+)(?!\w)(?::(\$?[A-Za-z]+\$?\d+|\$?[A-Za-z]+))?/);
       if (cellMatch) {
         const firstRef = cellMatch[1];
         const lettersMatch = firstRef.match(/^\$?([A-Za-z]+)\$?\d+$/);
         if (lettersMatch) {
           const letters = lettersMatch[1].toUpperCase();
           if (letters !== 'TRUE' && letters !== 'FALSE') {
-            const pureLetters = rest.match(/^[A-Za-z]+/);
-            if (pureLetters && text[i + pureLetters[0].length] === '(' && !cellMatch[1].match(/\d/)) {
-              // function name, fall through
-            } else {
-              const colIdx = letterToColIndex(letters);
-              if (colIdx >= 0 && colIdx < 18278) {
-                if (cellMatch[2]) {
-                  tokens.push({ type: 'range', start: i, end: i + cellMatch[0].length, refIndex: refCounter++ });
-                } else {
-                  tokens.push({ type: 'cellRef', start: i, end: i + cellMatch[0].length, refIndex: refCounter++ });
-                }
-                i += cellMatch[0].length;
-                continue;
+            const colIdx = letterToColIndex(letters);
+            if (colIdx >= 0 && colIdx < 18278) {
+              if (cellMatch[2]) {
+                tokens.push({ type: 'range', start: i, end: i + cellMatch[0].length, refIndex: refCounter++ });
+              } else {
+                tokens.push({ type: 'cellRef', start: i, end: i + cellMatch[0].length, refIndex: refCounter++ });
               }
+              i += cellMatch[0].length;
+              continue;
             }
           }
         }
@@ -215,14 +218,8 @@ export function tokenizeA1(text: string): FormulaToken[] {
         continue;
       }
 
-      const funcMatch = rest.match(/^[A-Za-z]+(?=\s*\()/);
-      if (funcMatch) {
-        tokens.push({ type: 'function', start, end: i + funcMatch[0].length });
-        i += funcMatch[0].length;
-        continue;
-      }
-
-      i++;
+      // A name, whole: the end of `tax_a1` is not the cell A1.
+      i += rest.match(/^[A-Za-z_][\w.]*/)?.[0].length ?? 1;
       continue;
     }
 

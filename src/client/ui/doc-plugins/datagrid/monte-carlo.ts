@@ -4,9 +4,9 @@
  * Replaces distribution cells with sampled scalar values each iteration,
  * reads all cell results, then restores original contents.
  */
-import HyperFormula from 'hyperformula';
+import type { HyperFormula } from 'hyperformula';
 import { sampleDistribution, computeStats, type DistributionInfo, type DistributionStats } from './distributions';
-import { registerCustomFunctions, hfConfig, addGoogleSheetsNamedExpressions } from './hf-functions';
+import { buildEngine } from './hf-functions';
 import { buildSheetData, sortedEntries } from './helpers';
 import type { DataGridDocument } from '../../../../shared/schemas/datagrid';
 
@@ -24,7 +24,6 @@ const CHUNK_SIZE = 50;
 export function runMonteCarlo(doc: DataGridDocument, registry: Map<string, DistributionInfo>): MCResults {
   if (registry.size === 0) return { cells: new Map(), sources: new Set() };
 
-  registerCustomFunctions();
   const order = sortedEntries(doc.sheets);
   const sheetNameLookup = (id: string) => doc.sheets[id]?.name;
   const sheetRowColFn = (id: string) => {
@@ -64,8 +63,7 @@ export function runMonteCarlo(doc: DataGridDocument, registry: Map<string, Distr
   }
 
   for (let iter = 0; iter < MC_SAMPLES; iter++) {
-    const hf = HyperFormula.buildFromSheets(sheetsData, hfConfig);
-    addGoogleSheetsNamedExpressions(hf);
+    const hf = buildEngine(sheetsData);
 
     // Replace distribution cells with sampled values
     for (const dc of distCells) {

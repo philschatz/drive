@@ -13,6 +13,7 @@ import HyperFormula, {
   ErrorType,
 } from 'hyperformula';
 import { distributionMean, type DistributionInfo } from './distributions';
+import { rawValue, registerLambdaFunctions } from './hf-lambda';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type CellValue = any;
@@ -82,7 +83,8 @@ class SortPlugin extends FunctionPlugin {
       parameters: [
         { argumentType: FunctionArgumentType.RANGE },
         { argumentType: FunctionArgumentType.NUMBER, optionalArg: true },
-        { argumentType: FunctionArgumentType.NUMBER, optionalArg: true },
+        // Not NUMBER, which reads FALSE (descending, in Sheets) as 0.
+        { argumentType: FunctionArgumentType.SCALAR, optionalArg: true },
         { argumentType: FunctionArgumentType.BOOLEAN, optionalArg: true },
       ],
       sizeOfResultArrayMethod: 'sortArraySize',
@@ -92,10 +94,12 @@ class SortPlugin extends FunctionPlugin {
 
   sort(ast: any, state: any) {
     return this.runFunction(ast.args, state, this.metadata('SORT'),
-      (range: SimpleRangeValue, sortIndex?: number, sortOrder?: number, byCol?: boolean) => {
+      (range: SimpleRangeValue, sortIndex?: number, sortOrder?: CellValue, byCol?: boolean) => {
         const data = range.data.map(row => [...row]);
         const idx = (sortIndex ?? 1) - 1; // convert to 0-based
-        const order = sortOrder ?? 1;      // 1 = asc, -1 = desc
+        // Descending is FALSE in Sheets and -1 in Excel.
+        const given = rawValue(sortOrder);
+        const order = given === false || (typeof given === 'number' && given <= 0) ? -1 : 1;
 
         if (byCol) {
           if (idx < 0 || idx >= data.length) return range;
@@ -164,6 +168,9 @@ class UniquePlugin extends FunctionPlugin {
 // ---------------------------------------------------------------------------
 
 function compareValues(a: CellValue, b: CellValue): number {
+  // A date is an object that holds its number.
+  a = rawValue(a);
+  b = rawValue(b);
   const ra = sortRank(a);
   const rb = sortRank(b);
   if (ra !== rb) return ra - rb;
@@ -175,7 +182,7 @@ function compareValues(a: CellValue, b: CellValue): number {
 
 function sortRank(v: CellValue): number {
   if (v == null || v === '' || typeof v === 'symbol') return 4;
-  if (typeof v === 'number' || (typeof v === 'object' && 'val' in v)) return 0;
+  if (typeof v === 'number') return 0;
   if (typeof v === 'string') return 1;
   if (typeof v === 'boolean') return 2;
   return 3; // errors
@@ -278,7 +285,6 @@ class FilterPlugin extends FunctionPlugin {
       (...args: any[]) => {
         const data = (args[0] as SimpleRangeValue).data;
         const rowCount = data.length;
-        const colCount = data[0]?.length ?? 1;
 
         // Build a boolean mask: row passes if ALL conditions are truthy
         const mask = new Array(rowCount).fill(true);
@@ -290,22 +296,19 @@ class FilterPlugin extends FunctionPlugin {
           }
           for (let r = 0; r < rowCount; r++) {
             if (mask[r]) {
-              const v = condData[r][0];
-              if (!v || v === EmptyValue || v === 0) {
+              const v = rawValue(condData[r][0]);
+              if (!v || v === EmptyValue || v instanceof CellError) {
                 mask[r] = false;
               }
             }
           }
         }
 
-        const result = data.filter((_, i) => mask[i]);
+        // Only the rows that match: `ROWS(FILTER(…))` counts them. HyperFormula
+        // blanks the rest of the range it set aside for the formula.
+        const result = data.filter((_, i) => mask[i]).map(row => [...row]);
         if (result.length === 0) {
           return new CellError(ErrorType.NA, 'No matches found.');
-        }
-        // Pad result to match input row count (predicted array size)
-        const emptyRow = new Array(colCount).fill(EmptyValue);
-        while (result.length < rowCount) {
-          result.push([...emptyRow]);
         }
         return SimpleRangeValue.onlyValues(result);
       },
@@ -788,8 +791,11 @@ class TextPlugin extends FunctionPlugin {
 }
 
 // ---------------------------------------------------------------------------
-// SUMIF and its family: a blank cell as the criterion
+// SUMIF and its family: a blank cell as the criterion, and a quick COUNTIF
 // ---------------------------------------------------------------------------
+
+/** Texts and how often each stands in a range; null for a range asked about once. */
+const tallies = new WeakMap<SimpleRangeValue, Map<string, number> | null>();
 
 /**
  * SUMIF, COUNTIF, AVERAGEIF, SUMIFS, COUNTIFS, MINIFS and MAXIFS whose criterion
@@ -803,6 +809,10 @@ class TextPlugin extends FunctionPlugin {
  * what "nothing matched" comes to for the function. The method is not public
  * API: after a HyperFormula bump, the "blank cell as the criterion" tests in
  * datagrid.test.ts say whether it moved.
+ *
+ * COUNTIF of many names in one range (`COUNTIF(k, UNIQUE(k))`) is counted from a
+ * tally of the range. HyperFormula tests every cell against every name, which is
+ * 4 s for 1,500 rows and 27 s for 4,000.
  */
 function blankCriterionPlugin(): any {
   const ConditionalAggregation = HyperFormula.getFunctionPlugin('SUMIF') as any;
@@ -813,7 +823,41 @@ function blankCriterionPlugin(): any {
       for (let i = 1; i < conditionArgs.length; i += 2) {
         if (conditionArgs[i] === EmptyValue) return nothingMatched;
       }
+      if (functionName === 'COUNTIF') {
+        const count = this.countFromTally(conditionArgs[0], conditionArgs[1]);
+        if (count !== undefined) return count;
+      }
       return super.computeConditionalAggregationFunction(valuesRange, conditionArgs, functionName, nothingMatched, ...rest);
+    }
+
+    /**
+     * How often a plain text stands in the range, or undefined where that is
+     * left to HyperFormula: a criterion that compares, has a wildcard or reads as
+     * a number, and the first one asked of a range. An array of criteria passes
+     * the same range object each time; a COUNTIF in a cell of its own asks once,
+     * and HyperFormula has a cache across cells for those.
+     */
+    countFromTally(range: SimpleRangeValue, criterion: CellValue): number | undefined {
+      const helper = (this as any).arithmeticHelper;
+      if (typeof criterion !== 'string' || criterion === '' || /[<>=*?~]|^(?:true|false)$/i.test(criterion)) return undefined;
+      let tally = tallies.get(range);
+      if (tally === undefined) {
+        tallies.set(range, null);
+        return undefined;
+      }
+      if (helper.coerceToMaybeNumber(criterion) !== undefined) return undefined;
+      if (tally === null) {
+        tally = new Map();
+        for (const row of range.data) {
+          for (const value of row) {
+            if (typeof value !== 'string') continue;
+            const text = helper.normalizeString(value);
+            tally.set(text, (tally.get(text) ?? 0) + 1);
+          }
+        }
+        tallies.set(range, tally);
+      }
+      return tally.get(helper.normalizeString(criterion)) ?? 0;
     }
   }
   // HyperFormula registers a function only from a method its plugin class
@@ -824,9 +868,38 @@ function blankCriterionPlugin(): any {
   return BlankCriterionPlugin;
 }
 
-export function addGoogleSheetsNamedExpressions(hf: HyperFormula) {
-  hf.addNamedExpression('TRUE', '=TRUE()');
-  hf.addNamedExpression('FALSE', '=FALSE()');
+/**
+ * TODAY, without being volatile: HyperFormula evaluates every formula that uses
+ * it again after each edit, anywhere. It changes once a day, and hf-worker
+ * builds the workbook anew when the day has changed.
+ */
+function dailyTodayPlugin(): any {
+  const DateTime = HyperFormula.getFunctionPlugin('TODAY') as any;
+  if (!DateTime) return undefined;
+  class DailyTodayPlugin extends DateTime {
+    static implementedFunctions = { TODAY: { ...DateTime.implementedFunctions.TODAY, isVolatile: false } };
+  }
+  (DailyTodayPlugin.prototype as any).today = DateTime.prototype.today;
+  return DailyTodayPlugin;
+}
+
+/** The day `TODAY()` answers with. */
+export function currentDay(): string {
+  return new Date().toDateString();
+}
+
+/**
+ * An engine with a workbook in it: every sheet's values, by name.
+ *
+ * TRUE and FALSE without brackets are named expressions. They are given to the
+ * build: added afterwards, each evaluates again every formula that uses it.
+ */
+export function buildEngine(sheets: Record<string, (string | number | boolean | null)[][]>): HyperFormula {
+  registerCustomFunctions();
+  return HyperFormula.buildFromSheets(sheets, hfConfig, [
+    { name: 'TRUE', expression: '=TRUE()' },
+    { name: 'FALSE', expression: '=FALSE()' },
+  ]);
 }
 
 export function registerCustomFunctions() {
@@ -845,6 +918,9 @@ export function registerCustomFunctions() {
   // Takes over the built-in functions' ids; their translations are already loaded.
   const BlankCriterionPlugin = blankCriterionPlugin();
   if (BlankCriterionPlugin) HyperFormula.registerFunctionPlugin(BlankCriterionPlugin);
+  const DailyTodayPlugin = dailyTodayPlugin();
+  if (DailyTodayPlugin) HyperFormula.registerFunctionPlugin(DailyTodayPlugin);
+  registerLambdaFunctions();
   HyperFormula.registerFunctionPlugin(DistributionPlugin, {
     enGB: {
       NORMAL: 'NORMAL', UNIFORM: 'UNIFORM', TRIANGULAR: 'TRIANGULAR', PERT: 'PERT', LOGNORMAL: 'LOGNORMAL',

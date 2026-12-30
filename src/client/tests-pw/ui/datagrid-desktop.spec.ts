@@ -149,4 +149,31 @@ test.describe('DataGrid (desktop)', () => {
     // neighbours as if it were a grid-level paste.
     await expect(cell(0, 6)).toHaveText('');
   });
+
+  test('a formula over two lines, whose result is bigger than the sheet', async () => {
+    const page = app.page;
+    const editor = page.locator('.bottom-editor-cm .cm-content');
+    const done = page.getByTestId('focus-top-bar').getByRole('button', { name: 'Done' });
+    if (await done.isVisible()) await done.click();
+    await page.getByRole('button', { name: 'Add sheet' }).click();      // 10 rows, 3 columns
+    await expect(page.locator('[data-cell-col="0"][data-cell-row="0"]')).toHaveText('');
+
+    await cell(0, 0).click();
+    await editor.click();
+    await editor.pressSequentially('=LET(n, 12,', { delay: 20 });
+    await editor.press('Alt+Enter');
+    await editor.pressSequentially('SEQUENCE(n, 4))', { delay: 20 });
+    await editor.press('Enter');
+    await expect(cell(2, 9)).toHaveText('39');
+
+    // The rest is cut off, which is said, and the lines are added when asked for.
+    const toast = page.getByTestId('cut-off-toast');
+    await expect(toast).toContainText('2 rows and 1 column');
+    await toast.getByRole('button', { name: 'Add' }).click();
+    await expect(cell(3, 11)).toHaveText('48');
+    await expect(toast).toHaveCount(0);
+
+    await cell(0, 0).click();
+    await expect(editor.locator('.cm-line')).toHaveText(['=LET(n, 12,', 'SEQUENCE(n, 4))']);
+  });
 });

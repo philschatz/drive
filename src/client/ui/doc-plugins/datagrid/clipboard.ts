@@ -58,6 +58,30 @@ export function parseHtmlClipboard(html: string): string[][] | null {
   return parseHtmlClipboardCells(html)?.rows ?? null;
 }
 
+/**
+ * Pasted plain text as rows of cells: a line is a row, a tab starts the next cell.
+ *
+ * One formula written over several lines is one cell. It differs from a column
+ * of formulas in that its first line leaves a bracket or a quote open.
+ */
+export function parseTextClipboard(text: string): string[][] {
+  text = text.replace(/\r\n?/g, '\n');
+  const lines = text.split('\n');
+  if (lines.length > 1 && lines[0].startsWith('=') && leavesOpen(lines[0])) return [[text.trimEnd()]];
+  return lines.map(line => line.split('\t'));
+}
+
+function leavesOpen(formula: string): boolean {
+  let depth = 0;
+  let inString = false;
+  for (const ch of formula) {
+    if (ch === '"') inString = !inString; // `""` inside a string toggles twice
+    else if (!inString && (ch === '(' || ch === '{')) depth++;
+    else if (!inString && (ch === ')' || ch === '}')) depth--;
+  }
+  return inString || depth > 0;
+}
+
 /** Derive the selection range from selectedCell and selectionAnchor. */
 export function getEffectiveRange(
   selectedCell: [number, number] | null,
