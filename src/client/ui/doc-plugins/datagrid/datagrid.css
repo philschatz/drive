@@ -342,6 +342,13 @@
   z-index: 1;
 }
 
+/* Just copied: the outline moves in, or it would hide the dashed border that
+   says so until another cell is selected. */
+.datagrid-cell.selected.copied {
+  outline-width: 1px;
+  outline-offset: -4px;
+}
+
 .datagrid-cell.in-range {
   background: color-mix(in srgb, var(--md-sys-color-secondary-container) 40%, var(--md-sys-color-surface));
 }
@@ -515,6 +522,20 @@
   background: var(--md-sys-color-surface-container-low);
   padding: 0 4px env(safe-area-inset-bottom);
   flex-shrink: 0;
+}
+
+/* Takes the place of the sheet tabs, at their height, so the grid stays put. */
+.line-actions-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  box-sizing: content-box;
+  height: var(--sheet-tabs-height);
+  border-top: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container-low);
+  padding: 0 4px env(safe-area-inset-bottom);
+  flex-shrink: 0;
+  overflow-x: auto;
 }
 
 .sheet-tabs-scroll {

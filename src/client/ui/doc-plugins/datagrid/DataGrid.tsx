@@ -28,6 +28,7 @@ import { buildFormatCache, buildIndexMaps, formatDisplayValue, showsAccountingSy
 import type { CellRefInfo } from './formatting';
 import type { DataGridCellFormat, DataGridChart } from '../../../../shared/schemas/datagrid';
 import { SheetTabsBar } from './SheetTabsBar';
+import { LineActionsBar } from './LineActionsBar';
 import { useTouchContextMenu } from './useTouchContextMenu';
 import { CalcProgress } from './CalcProgress';
 import { createProgressStore } from './hf-progress';
@@ -1455,6 +1456,9 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
   }, []);
 
   const focusMode = selectedCell !== null;
+  // Whole rows or columns selected by their headers, to insert beside or delete.
+  const lineSelection = !canEdit || editingCell ? null
+    : selectedRows.size > 0 ? 'row' : selectedCols.size > 0 ? 'col' : null;
 
   // Scroll-direction chrome hiding (overview mode only): scrolling down hides
   // the top bar and sheet tabs, scrolling up reveals them.
@@ -1750,6 +1754,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
                                               display = formatDistValue(mcStats.mean, mcStats.stdev);
                                             }
                                             const inRange = isMultiSelect && inRanges(selectionRanges, ci, ri);
+                                            const isCopied = clipboardSource !== null && inRanges(clipboardSource, ci, ri);
                                             const inAutofillTarget = autofillTarget && ci >= autofillTarget.minCol && ci <= autofillTarget.maxCol && ri >= autofillTarget.minRow && ri <= autofillTarget.maxRow;
                                             const showAutofillHandle = autofillHandleCell && autofillHandleCell[0] === ci && autofillHandleCell[1] === ri && !autofillDragRef.current;
 
@@ -1782,7 +1787,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
                                             return (
                                               <td
                                                 key={colId}
-                                                className={'datagrid-cell' + (dropdown ? ' has-dropdown' : '') + (cellCharts ? ' has-chart' : '') + (isSelected && !refInfo && !isEditing ? ' selected' : '') + (isEditing ? ' editing' : '') + (inRange ? ' in-range' : '') + (inAutofillTarget ? ' autofill-target' : '') + (isRowSelected || selectedCols.has(ci) ? ' header-selected' : '') + (peers ? ' peer-focused' : '') + (refInfo ? ' formula-ref-highlight' : '') + (isMcSource ? ' dist-source' : mcStats ? ' dist-dependent' : '') + (spillTargetsRef.current.has(`${effectiveSheetId}:${rowId}:${colId}`) ? ' spill-target' : '') + (isEvaluating ? ' evaluating' : '') + frozenClass}
+                                                className={'datagrid-cell' + (dropdown ? ' has-dropdown' : '') + (cellCharts ? ' has-chart' : '') + (isSelected && !refInfo && !isEditing ? ' selected' : '') + (isCopied ? ' copied' : '') + (isEditing ? ' editing' : '') + (inRange ? ' in-range' : '') + (inAutofillTarget ? ' autofill-target' : '') + (isRowSelected || selectedCols.has(ci) ? ' header-selected' : '') + (peers ? ' peer-focused' : '') + (refInfo ? ' formula-ref-highlight' : '') + (isMcSource ? ' dist-source' : mcStats ? ' dist-dependent' : '') + (spillTargetsRef.current.has(`${effectiveSheetId}:${rowId}:${colId}`) ? ' spill-target' : '') + (isEvaluating ? ' evaluating' : '') + frozenClass}
                                                 style={Object.keys(cellStyle).length > 0 ? cellStyle : undefined}
                                                 title={mcStats ? `μ=${mcStats.mean.toFixed(2)} σ=${mcStats.stdev.toFixed(2)} [P5=${mcStats.p5.toFixed(2)}, P95=${mcStats.p95.toFixed(2)}]` : peers ? `${peerDisplayName(peers.peerId, peers.userGroupId)} is editing` : cellCharts ? 'Shows a chart' : undefined}
                                                 data-cell-col={ci}
@@ -1983,7 +1988,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
                   </ContextMenu>
 
                   <CalcProgress store={calcProgress} />
-                  {!focusMode && (
+                  {!focusMode && !lineSelection && (
                     <SheetTabsBar
                       sheets={sheetOrder}
                       diffSheets={diffSheets}
@@ -2020,6 +2025,21 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
           if (!stats) return null;
           return <DistributionPanel stats={stats} isSource={mcResults.sources.has(cellKey)} />;
         })()}
+
+        {/* In place of the sheet tabs, or above the focus-mode bar: a right-click
+          on a header selects the cells of its row or column as well. */}
+        {lineSelection && columnDefs.length > 0 && doc2 && (
+          <LineActionsBar
+            kind={lineSelection}
+            resolveCommand={commands.resolveById}
+            onClose={() => {
+              setSelectedRows(new Set());
+              setSelectedCols(new Set());
+              setSelectedCell(null);
+              setSelectionAnchor(null);
+            }}
+          />
+        )}
 
         {/* Focus-mode bottom bar: the (single) cell editor + quick actions.
           Mounted only while a cell is selected so CodeMirror never loads at

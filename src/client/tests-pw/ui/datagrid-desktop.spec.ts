@@ -231,4 +231,33 @@ test.describe('DataGrid (desktop)', () => {
     await expect(cell(0, 1)).toHaveText('');
     await expect(header).toHaveCount(rows + 1);
   });
+
+  test('selected rows and columns are inserted and deleted from the bottom bar', async () => {
+    const page = app.page;
+    const rowHeader = page.locator('.datagrid-row-header');
+    const colHeader = page.locator('.datagrid-col-header');
+    const [rows, cols] = [await rowHeader.count(), await colHeader.count()];
+    const bar = page.getByTestId('line-actions-bar');
+    const tabs = page.getByTestId('sheet-tabs-bar');
+    await expect(cell(0, 2)).toHaveText('20');
+
+    // As many as are selected.
+    await rowHeader.nth(1).click();
+    await expect(tabs).toHaveCount(0);
+    await rowHeader.nth(2).click({ modifiers: ['Shift'] });
+    await bar.getByRole('button', { name: 'Insert 2 rows above' }).click();
+    await expect(cell(0, 4)).toHaveText('20');
+    await expect(rowHeader).toHaveCount(rows + 2);
+    await bar.getByRole('button', { name: 'Delete 2 rows' }).click();
+    await expect(cell(0, 2)).toHaveText('20');
+    await expect(rowHeader).toHaveCount(rows);
+    await expect(tabs).toBeVisible();
+
+    await colHeader.nth(0).click();
+    await bar.getByRole('button', { name: 'Insert 1 column left' }).click();
+    await expect(cell(1, 2)).toHaveText('20');
+    await expect(colHeader).toHaveCount(cols + 1);
+    await bar.getByRole('button', { name: 'Clear selection' }).click();
+    await expect(tabs).toBeVisible();
+  });
 });
