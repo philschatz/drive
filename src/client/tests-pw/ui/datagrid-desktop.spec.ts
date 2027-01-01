@@ -219,4 +219,16 @@ test.describe('DataGrid (desktop)', () => {
     await cell(1, 1).click();
     await expect(inRange).toHaveCount(0);
   });
+
+  test('a row header\'s menu inserts a row', async () => {
+    const page = app.page;
+    const header = page.locator('.datagrid-row-header');
+    const rows = await header.count();
+    await expect(cell(0, 1)).toHaveText('20');
+    await header.nth(1).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Insert 1 row above' }).click();
+    await expect(cell(0, 2)).toHaveText('20');
+    await expect(cell(0, 1)).toHaveText('');
+    await expect(header).toHaveCount(rows + 1);
+  });
 });

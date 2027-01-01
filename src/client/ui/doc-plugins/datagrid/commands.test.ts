@@ -532,6 +532,7 @@ describe('linePlugin factory', () => {
     const { state, ctx } = harness();
     const api = useGridCommands(state, ctx);
     expect(api.rowCtx.map(e => (e.kind === 'separator' ? null : e.id))).toEqual([
+      'cut', 'copy', 'autofill-rows', 'delete-contents', null,
       'insert-row-above', 'insert-row-below', null,
       'move-rows-up', 'move-rows-down', null,
       'set-row-height', null,
@@ -539,12 +540,21 @@ describe('linePlugin factory', () => {
       'hide-rows', 'freeze-rows', 'unfreeze-rows',
     ]);
     expect(api.colCtx.map(e => (e.kind === 'separator' ? null : e.id))).toEqual([
+      'cut', 'copy', 'autofill-cols', 'delete-contents', null,
       'insert-col-left', 'insert-col-right', null,
       'move-cols-left', 'move-cols-right', null,
       'set-col-width', null,
       'delete-cols', null,
       'hide-cols', 'freeze-cols', 'unfreeze-cols',
     ]);
+  });
+
+  it('calls deleting the contents "Clear" in a header menu, beside its "Delete row"', () => {
+    const { state, ctx } = harness();
+    const label = (contextScope: GridCommandState['contextScope']) =>
+      useGridCommands({ ...state, contextScope }, ctx).resolveById('delete-contents').label;
+    expect(label({ type: 'row', indices: [0] })).toBe('Clear');
+    expect(label(null)).toBe('Delete');
   });
 
   it('insert-col-left creates a column entry with name: "" (the col branch)', () => {

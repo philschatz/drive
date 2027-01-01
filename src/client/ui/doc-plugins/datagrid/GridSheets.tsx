@@ -5,7 +5,6 @@ import { ColorSheet, type ColorTarget } from './ColorSheet';
 import { PickerSheet } from '@/common/PickerSheet';
 import { NUMBER_FORMAT_OPTIONS, FONT_FAMILY_OPTIONS } from './format-presets';
 import { FormulaInsertSheet } from './FormulaInsertSheet';
-import { HeaderContextMenu, type HeaderMenuPage } from './HeaderContextMenu';
 import { ResizeSheet } from './ResizeSheet';
 import { SheetListSheet } from './SheetListSheet';
 import { SheetOptionsSheet } from './SheetOptionsSheet';
@@ -29,7 +28,6 @@ import { ChartEditor, type ChartDraft } from './ChartEditor';
 import { formatAnchor, formatChartRange, seriesOrder, type ChartDataMap } from './charts';
 
 export type GridSheetOrder = { id: string; name: string; hidden?: boolean }[];
-export type GridHeaderMenu = { kind: 'row' | 'col'; anchor: HTMLElement; page: HeaderMenuPage } | null;
 
 /** Which dropdown surface is open: a cell's choices, the sheet's list of
  *  dropdowns, or one dropdown's editor (a freshly minted id for a new one). */
@@ -109,7 +107,6 @@ export function GridSheets(props: {
   resizeTargetIds: string[];
   resizeCurrentSize: number | null;
   formulaNames: string[];
-  headerMenu: GridHeaderMenu;
   condFormatOpen: boolean;
   sheetListOpen: boolean;
   sheetOptionsOpen: boolean;
@@ -126,9 +123,7 @@ export function GridSheets(props: {
   onOpenChangeFontFamily: Dispatch<StateUpdater<boolean>>;
   onOpenChangeColor: Dispatch<StateUpdater<ColorTarget | null>>;
   onOpenChangeFormulaInsert: Dispatch<StateUpdater<boolean>>;
-  onHeaderMenuChange: Dispatch<StateUpdater<GridHeaderMenu>>;
   onResizeKindChange: Dispatch<StateUpdater<'row' | 'col' | null>>;
-  onContextMenuClose: () => void;
   onPickSheet: (id: string) => void;
   onUnhideSheet: (id: string) => void;
   onRenameSheet: (id: string, name: string) => void;
@@ -143,13 +138,13 @@ export function GridSheets(props: {
     sheetOrder, visibleSheetIds, sortedRowIds, sortedColIds,
     visibleRowIds, visibleColIds, selectedCell, selectionRanges, currentCellFormat,
     frozenRowCount, frozenColCount, resizeKind, resizeTargetIds, resizeCurrentSize,
-    formulaNames, headerMenu,
+    formulaNames,
     condFormatOpen, sheetListOpen, sheetOptionsOpen, formatSheetOpen,
     numFmtOpen, fontFamilyOpen, colorTarget, formulaInsertOpen,
     onOpenChangeCondFormat, onOpenChangeSheetList, onOpenChangeSheetOptions,
     onOpenChangeFormat, onOpenChangeNumFmt, onOpenChangeFontFamily,
     onOpenChangeColor, onOpenChangeFormulaInsert,
-    onHeaderMenuChange, onResizeKindChange, onContextMenuClose,
+    onResizeKindChange,
     onPickSheet, onUnhideSheet, onRenameSheet,
     onMoveSheet, onHideSheet, onDeleteSheet, onInsertFunction,
   } = props;
@@ -196,16 +191,6 @@ export function GridSheets(props: {
         onOpenChange={onOpenChangeFormulaInsert}
         customFunctionNames={formulaNames}
         onInsert={onInsertFunction}
-      />
-      {/* Row/column header menu — long-press (touch) or right-click. */}
-      <HeaderContextMenu
-        kind={headerMenu?.kind ?? 'row'}
-        anchor={headerMenu?.anchor ?? null}
-        page={headerMenu?.page ?? 'main'}
-        onPageChange={(page) => onHeaderMenuChange(m => m && { ...m, page })}
-        onClose={() => { onHeaderMenuChange(null); onContextMenuClose(); }}
-        resolveCommand={commands.resolveById}
-        onResize={() => { const k = headerMenu?.kind ?? 'row'; onHeaderMenuChange(null); onResizeKindChange(k); }}
       />
       <ResizeSheet
         open={resizeKind !== null}

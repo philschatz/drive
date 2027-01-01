@@ -638,7 +638,8 @@ const clipboardPlugin: GridPlugin = {
     },
     {
       id: 'delete-contents',
-      defaultLabel: 'Delete',
+      // A header's menu also has "Delete row".
+      defaultLabel: s => (s.contextScope && s.contextScope.type !== 'cell' ? 'Clear' : 'Delete'),
       icon: 'delete',
       shortcuts: [{ key: 'Delete' }, { key: 'Backspace' }],
       isEnabled: s => s.hasSelection,
@@ -982,6 +983,11 @@ function linePlugin(cfg: LineAxisConfig): GridPlugin {
     ],
     slots: {
       [isRow ? 'row-ctx' : 'col-ctx']: [
+        { kind: 'command', id: 'cut' },
+        { kind: 'command', id: 'copy' },
+        { kind: 'command', id: id.autofill },
+        { kind: 'command', id: 'delete-contents' },
+        { kind: 'separator' },
         { kind: 'command', id: id.insertBefore },
         { kind: 'command', id: id.insertAfter },
         { kind: 'separator' },

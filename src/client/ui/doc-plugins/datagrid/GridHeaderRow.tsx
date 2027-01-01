@@ -26,7 +26,6 @@ export function GridHeaderRow(props: {
   onHeaderClick: (type: 'row' | 'col', index: number, e: MouseEvent) => void;
   onHeaderContextMenu: (type: 'row' | 'col', index: number, e: MouseEvent) => void;
   onHeaderMouseDown: (type: 'row' | 'col', index: number, e: MouseEvent) => void;
-  headerLongPress: (kind: 'row' | 'col', index: number) => Record<string, (e: any) => void>;
   onUnhideLines: (kind: 'row' | 'col', ids: string[]) => void;
   onResizeMouseDown: (ci: number, e: MouseEvent) => void;
   onAutoFitColumn: (ci: number) => void;
@@ -35,7 +34,7 @@ export function GridHeaderRow(props: {
     columnDefs, visibleColOriginalIndices, frozenColOffsets, frozenColCount, frozenRowCount,
     selectedCols, selectedCell, colHiddenGaps, dropIndicator, resizingCol,
     onSelectAll, onHeaderClick, onHeaderContextMenu, onHeaderMouseDown,
-    headerLongPress, onUnhideLines, onResizeMouseDown, onAutoFitColumn,
+    onUnhideLines, onResizeMouseDown, onAutoFitColumn,
   } = props;
 
   return (
@@ -73,7 +72,6 @@ export function GridHeaderRow(props: {
               onClick={(e: any) => onHeaderClick('col', ci, e)}
               onContextMenu={(e: any) => onHeaderContextMenu('col', ci, e)}
               onMouseDown={(e: any) => onHeaderMouseDown('col', ci, e)}
-              {...headerLongPress('col', ci)}
             >
               {colIndexToLetter(visibleColOriginalIndices[ci])}
               <div className="col-resize-handle" onMouseDown={(e: any) => onResizeMouseDown(ci, e)} onDblClick={(e: any) => { e.stopPropagation(); onAutoFitColumn(ci); }} />

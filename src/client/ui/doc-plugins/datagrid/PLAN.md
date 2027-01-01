@@ -360,10 +360,7 @@ Inserts `count` new rows/columns by interpolating float index values between the
 
 ## 17. Context Menus
 
-A fixed-position `<div>` positioned at the mouse coordinates at right-click time. Closed on:
-- Any click outside (document click listener added when open, removed when closed)
-- Any scroll (captures scroll events with `true` for capture phase)
-- Selecting a menu item (`setContextMenu(null)` inside each command's execute)
+One Radix menu (`CommandBar.tsx`) for cells and headers, opened at the pointer by a right-click or a held touch (`useTouchContextMenu.ts`). It is denser than the app's `md-menu`s on purpose, to suit the grid.
 
 Three flavors: `cell-ctx`, `row-ctx`, `col-ctx` — determined by which element was right-clicked. The `contextScope` in `GridCommandState` lets commands know which context they're running in.
 

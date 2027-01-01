@@ -294,7 +294,7 @@ test.describe('DataGrid mobile', () => {
     const page = app.page;
     await page.locator('.datagrid-container').evaluate(el => { el.scrollTop = 0; });
 
-    // Long-press row 3's header (touch): 450ms hold without moving
+    // Long-press row 3's header (touch): hold without moving
     const header = page.locator('.datagrid-row-header').filter({ hasText: /^3$/ });
     const box = (await header.boundingBox())!;
     const cdp = await page.context().newCDPSession(page);
@@ -304,22 +304,15 @@ test.describe('DataGrid mobile', () => {
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
     await cdp.detach();
 
-    const menu = page.getByTestId('header-menu-row');
-    await expect(menu).toBeVisible();
-    // Assert on the headlines: an item's text also includes its icon's ligature
-    // name (md-icon renders the glyph name as text), so substring matching on
-    // the whole item is ambiguous.
-    const headlines = (loc: typeof menu) => loc.locator('md-menu-item div[slot="headline"]');
-    await expect(headlines(menu)).toHaveText(['Cut', 'Copy', 'Autofill', 'Clear', 'Delete', 'More']);
-
-    // The kebab reveals the structural actions
-    await page.getByTestId('header-menu-more').click();
-    const more = page.getByTestId('header-menu-row-more');
-    await expect(more).toBeVisible();
-    await expect(headlines(more)).toHaveText(['Back', 'Freeze rows', 'Hide row', 'Resize']);
+    // Letting go leaves the menu open, and all of it is on the screen.
+    const menu = page.getByRole('menu');
+    const item = (name: string) => menu.getByRole('menuitem', { name });
+    await expect(item('Insert 1 row above')).toBeVisible();
+    await expect(item('Clear')).toBeVisible();
+    await expect(item('Unfreeze rows')).toBeInViewport();
 
     // Resize → stepper sheet.
-    await more.locator('md-menu-item', { hasText: 'Resize' }).click();
+    await item('Resize rows').click();
     const resize = page.getByTestId('resize-sheet');
     await expect(resize).toBeVisible();
     // A count-accurate label, so this really is a guard against an empty
@@ -369,7 +362,7 @@ test.describe('DataGrid mobile', () => {
 
     await header.click({ button: 'right' });
     await expect(menu).toBeVisible();
-    await menu.locator('md-menu-item', { hasText: 'Autofill' }).click();
+    await item('Autofill').click();
 
     // Row 3 continues the +5 progression from the row above
     await expect.poll(() => cell(2, 2).innerText(), { timeout: 10_000 }).toBe('15');
@@ -581,10 +574,11 @@ test.describe('DataGrid mobile', () => {
     await expect(cell(1, 3)).toHaveText('one');
     await expect(cell(1, 4)).toHaveText('two');
 
-    // A header has its own menu, and the cells' menu stays shut.
+    // A header's menu has the row commands, not the cells'.
     await hold(page.locator('.datagrid-row-header').filter({ hasText: /^3$/ }));
-    await expect(page.getByTestId('header-menu-row')).toBeVisible();
-    await expect(page.getByRole('menu').filter({ hasNot: page.locator('md-menu-item') }).and(page.locator('[data-radix-menu-content]'))).toHaveCount(0);
+    await expect(item('Insert 1 row above')).toBeVisible();
+    await expect(item('Paste')).toHaveCount(0);
+    await expect(page.getByRole('menu')).toHaveCount(1);
     await page.keyboard.press('Escape');
     await cdp.detach();
   });

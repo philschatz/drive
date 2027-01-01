@@ -32,7 +32,6 @@ import { useTouchContextMenu } from './useTouchContextMenu';
 import { CalcProgress } from './CalcProgress';
 import { createProgressStore } from './hf-progress';
 import { appendLinesChange, effectiveFrozenCount } from './sheet-actions';
-import type { HeaderMenuPage } from './HeaderContextMenu';
 import { useUndoRedo } from '../../common/useUndoRedo';
 import { useDocumentHistory } from '../../common/useDocumentHistory';
 import { useCanEdit } from '../../common/useCanEdit';
@@ -183,9 +182,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
   /** Which colour the colour-only sheet is editing (null = closed). */
   const [colorTarget, setColorTarget] = useState<ColorTarget | null>(null);
   /** Anchored row/column header menu (long-press or right-click). */
-  const [headerMenu, setHeaderMenu] = useState<{ kind: 'row' | 'col'; anchor: HTMLElement; page: HeaderMenuPage } | null>(null);
   const [resizeKind, setResizeKind] = useState<'row' | 'col' | null>(null);
-  const longPressRef = useRef<{ timer: number; startX: number; startY: number } | null>(null);
   const clipboardRef = useRef<{
     values: string[][];
     formats: (DataGridCellFormat | undefined)[][];
@@ -811,11 +808,11 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
   // -- Context menu handlers --
 
   /**
-   * Open the header context menu (long-press on touch, right-click on desktop),
-   * selecting the pressed row/column first unless it's already in the selection.
-   * Both triggers pass the header element so the menu can anchor to it.
+   * Point the grid's context menu at a header (right-click, or a held touch:
+   * see useTouchContextMenu), selecting the pressed row/column first unless it's
+   * already in the selection.
    */
-  const openHeaderMenu = useCallback((kind: 'row' | 'col', index: number, anchor: HTMLElement) => {
+  const openHeaderMenu = useCallback((kind: 'row' | 'col', index: number) => {
     const lastCol = visibleColIdsRef.current.length - 1;
     const lastRow = visibleRowIdsRef.current.length - 1;
     if (kind === 'row') {
@@ -845,16 +842,13 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
       setSelectedCell([indices[indices.length - 1], Math.max(0, lastRow)]);
       setContextMenu({ type: 'col', indices });
     }
-    setHeaderMenu({ kind, anchor, page: 'main' });
   }, []);
 
   const handleHeaderContextMenu = useCallback((kind: 'row' | 'col', index: number, e: MouseEvent) => {
-    // The grid-wide Radix context menu handles cells; headers use their own
-    // anchored menu, so keep the event away from the Radix trigger either way.
-    e.preventDefault();
-    e.stopPropagation();
     if (!canEditRef.current) {
       // Read-only: selecting via right-click still works, but no menu opens.
+      e.preventDefault();
+      e.stopPropagation();
       const isRow = kind === 'row';
       const selectedRef = isRow ? selectedRowsRef : selectedColsRef;
       if (!selectedRef.current.has(index)) {
@@ -866,43 +860,8 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
       }
       return;
     }
-    openHeaderMenu(kind, index, e.currentTarget as HTMLElement);
+    openHeaderMenu(kind, index);
   }, [openHeaderMenu]);
-
-  /**
-   * Long-press on a header (touch only) opens the same menu. Kept inline rather
-   * than via useLongPress because headers already own pointer/mouse handlers for
-   * drag-to-reorder, and the press must abort as soon as a drag starts.
-   */
-  const headerLongPress = useCallback((kind: 'row' | 'col', index: number) => ({
-    onPointerDown: (e: any) => {
-      if (e.pointerType === 'mouse' || !canEditRef.current) return;
-      const anchor = e.currentTarget as HTMLElement;
-      const startX = e.clientX;
-      const startY = e.clientY;
-      const timer = window.setTimeout(() => {
-        longPressRef.current = null;
-        openHeaderMenu(kind, index, anchor);
-      }, 450);
-      longPressRef.current = { timer, startX, startY };
-    },
-    onPointerMove: (e: any) => {
-      const lp = longPressRef.current;
-      if (!lp) return;
-      if (Math.abs(e.clientX - lp.startX) + Math.abs(e.clientY - lp.startY) > 10) {
-        clearTimeout(lp.timer);
-        longPressRef.current = null;
-      }
-    },
-    onPointerUp: () => {
-      if (longPressRef.current) clearTimeout(longPressRef.current.timer);
-      longPressRef.current = null;
-    },
-    onPointerCancel: () => {
-      if (longPressRef.current) clearTimeout(longPressRef.current.timer);
-      longPressRef.current = null;
-    },
-  }), [openHeaderMenu]);
 
   // Focus the bottom-bar editor after grid-initiated edits (typing, Enter,
   // double-click). Runs post-render so FormulaEditor's value-sync effect has
@@ -1419,7 +1378,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
     undo,
     redo,
     formatCache,
-    openResizeSheet: (kind) => { setHeaderMenu(null); setResizeKind(kind); },
+    openResizeSheet: setResizeKind,
     onPasteShortcut: handlePasteShortcut,
     openDropdownEditor: () => {
       setContextMenu(null);
@@ -1698,7 +1657,6 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
                                 onHeaderClick={handleHeaderClick}
                                 onHeaderContextMenu={handleHeaderContextMenu}
                                 onHeaderMouseDown={handleHeaderMouseDown}
-                                headerLongPress={headerLongPress}
                                 onUnhideLines={unhideLines}
                                 onResizeMouseDown={handleResizeMouseDown}
                                 onAutoFitColumn={autoFitColumn}
@@ -1765,7 +1723,6 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
                                             onClick={(e: any) => handleHeaderClick('row', ri, e)}
                                             onContextMenu={(e: any) => handleHeaderContextMenu('row', ri, e)}
                                             onMouseDown={(e: any) => handleHeaderMouseDown('row', ri, e)}
-                                            {...headerLongPress('row', ri)}
                                           >
                                             {visibleRowOriginalIndices[ri] + 1}
                                           </td>
@@ -2164,7 +2121,6 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
           resizeTargetIds={resizeTargetIds}
           resizeCurrentSize={resizeCurrentSize}
           formulaNames={formulaNames}
-          headerMenu={headerMenu}
           condFormatOpen={condFormatOpen}
           sheetListOpen={sheetListOpen}
           sheetOptionsOpen={sheetOptionsOpen}
@@ -2181,9 +2137,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
           onOpenChangeFontFamily={setFontFamilyOpen}
           onOpenChangeColor={setColorTarget}
           onOpenChangeFormulaInsert={setFormulaInsertOpen}
-          onHeaderMenuChange={setHeaderMenu}
           onResizeKindChange={setResizeKind}
-          onContextMenuClose={() => setContextMenu(null)}
           onPickSheet={(id) => {
             const s = sheetOrder.find(sh => sh.id === id);
             if (s?.hidden) {
