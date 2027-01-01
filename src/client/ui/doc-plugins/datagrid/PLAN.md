@@ -293,8 +293,8 @@ Formulas are converted to R1C1 before cycling (position-independent), then conve
 - **Separate cells:** Ctrl+click (Cmd on a Mac) adds or removes a cell, Ctrl+drag adds a range. `extraRanges` holds the other pieces beside the active range; `selectionRanges` is all of them. `setSelectedCell` drops the extras, `setActiveCell` keeps them. Delete, formatting and the aggregates act on every piece; Copy only when the pieces join into one block (`joinedLines` in `selection.ts`); Cut, new charts and the autofill handle are off
 - **Row selection:** click row header (multi-select with shift); sets `selectedRows: Set<number>`
 - **Column selection:** click column header; sets `selectedCols: Set<number>`
-- **Row/column actions:** while either is set, `LineActionsBar` (insert before/after, delete, as many as are selected) replaces the sheet tabs
-- Cell selection and header selection are mutually exclusive (selecting cells clears row/col selection and vice versa)
+- **Row/column actions:** `selectLines` also selects the lines' cells as a range, so the bottom bar opens with its formatting buttons, preceded by the rows' or columns' own (`LINE_ACTIONS` in `BottomEditorBar.tsx`)
+- Selecting cells clears the row/col selection (`setSelectedCell` does it)
 
 **`cellDragRef`**: On cell mousedown, starts tracking a cell-drag for range selection. Document mousemove events update `selectionAnchor` + `selectedCell`.
 

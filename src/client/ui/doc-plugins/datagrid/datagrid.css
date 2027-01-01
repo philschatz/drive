@@ -349,12 +349,26 @@
   outline-offset: -4px;
 }
 
+/* Several selected cells: a tint over each and a border round each piece. A
+   layer on top of the cell, because a cell's own (or conditional) fill and
+   borders are inline styles, which would hide a background set here. */
 .datagrid-cell.in-range {
-  background: color-mix(in srgb, var(--md-sys-color-secondary-container) 40%, var(--md-sys-color-surface));
+  z-index: 1;
 }
-
-.datagrid-cell.header-selected {
-  background: color-mix(in srgb, var(--md-sys-color-secondary-container) 25%, var(--md-sys-color-surface));
+.selection-tint {
+  position: absolute;
+  inset: -1px;
+  background: color-mix(in srgb, var(--md-sys-color-primary) 14%, transparent);
+  border: 0 solid var(--md-sys-color-primary);
+  pointer-events: none;
+}
+.selection-tint.edge-t { border-top-width: 2px; }
+.selection-tint.edge-r { border-right-width: 2px; }
+.selection-tint.edge-b { border-bottom-width: 2px; }
+.selection-tint.edge-l { border-left-width: 2px; }
+/* The dashed border of copied cells takes its place. */
+.datagrid-cell.copied > .selection-tint {
+  border-width: 0;
 }
 
 /* Selection corner decorations — visual-only resize hints (top-left and
@@ -522,20 +536,6 @@
   background: var(--md-sys-color-surface-container-low);
   padding: 0 4px env(safe-area-inset-bottom);
   flex-shrink: 0;
-}
-
-/* Takes the place of the sheet tabs, at their height, so the grid stays put. */
-.line-actions-bar {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  box-sizing: content-box;
-  height: var(--sheet-tabs-height);
-  border-top: 1px solid var(--md-sys-color-outline-variant);
-  background: var(--md-sys-color-surface-container-low);
-  padding: 0 4px env(safe-area-inset-bottom);
-  flex-shrink: 0;
-  overflow-x: auto;
 }
 
 .sheet-tabs-scroll {

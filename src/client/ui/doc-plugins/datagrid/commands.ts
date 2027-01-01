@@ -851,6 +851,7 @@ function linePlugin(cfg: LineAxisConfig): GridPlugin {
       {
         id: id.moveBefore,
         defaultLabel: isRow ? 'Move up' : 'Move left',
+        icon: isRow ? 'arrow_upward' : 'arrow_back',
         isEnabled: s => (isRow ? s.currentRowIndices : s.currentColIndices).length > 0,
         execute: (_, ctx) => {
           const { sheet: doc, setContextMenu, currentSheetId } = ctx;
@@ -878,6 +879,7 @@ function linePlugin(cfg: LineAxisConfig): GridPlugin {
       {
         id: id.moveAfter,
         defaultLabel: isRow ? 'Move down' : 'Move right',
+        icon: isRow ? 'arrow_downward' : 'arrow_forward',
         isEnabled: s => (isRow ? s.currentRowIndices : s.currentColIndices).length > 0,
         execute: (_, ctx) => {
           const { sheet: doc, setContextMenu, currentSheetId } = ctx;

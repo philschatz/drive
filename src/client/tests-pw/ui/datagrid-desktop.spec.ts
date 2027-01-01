@@ -237,27 +237,52 @@ test.describe('DataGrid (desktop)', () => {
     const rowHeader = page.locator('.datagrid-row-header');
     const colHeader = page.locator('.datagrid-col-header');
     const [rows, cols] = [await rowHeader.count(), await colHeader.count()];
-    const bar = page.getByTestId('line-actions-bar');
-    const tabs = page.getByTestId('sheet-tabs-bar');
+    const button = (name: string) => page.getByTestId('quick-actions-row').getByRole('button', { name, exact: true });
     await expect(cell(0, 2)).toHaveText('20');
 
     // As many as are selected.
     await rowHeader.nth(1).click();
-    await expect(tabs).toHaveCount(0);
     await rowHeader.nth(2).click({ modifiers: ['Shift'] });
-    await bar.getByRole('button', { name: 'Insert 2 rows above' }).click();
+    await button('Insert 2 rows above').click();
     await expect(cell(0, 4)).toHaveText('20');
     await expect(rowHeader).toHaveCount(rows + 2);
-    await bar.getByRole('button', { name: 'Delete 2 rows' }).click();
+    await button('Delete 2 rows').click();
     await expect(cell(0, 2)).toHaveText('20');
     await expect(rowHeader).toHaveCount(rows);
-    await expect(tabs).toBeVisible();
+    await expect(page.getByTestId('sheet-tabs-bar')).toBeVisible();
+
+    // The selection follows a moved row, and formatting goes to all of its cells.
+    await rowHeader.nth(3).click();      // the corner is the first of these
+    await button('Move up').click();
+    await expect(cell(0, 1)).toHaveText('20');
+    await expect(rowHeader.nth(2)).toHaveClass(/ selected/);
+    await button('Bold').click();
+    for (const col of [0, cols - 1]) await expect(cell(col, 1)).toHaveCSS('font-weight', '700');
+    await expect(cell(0, 2)).not.toHaveCSS('font-weight', '700');
+
+    // The selection is drawn over the cells, so no format can hide it: a tint
+    // on each, and a border round them all.
+    const edges = (col: number) => cell(col, 1).locator('.selection-tint').evaluate(el => {
+      const s = getComputedStyle(el);
+      return [s.borderTopWidth, s.borderRightWidth, s.borderBottomWidth, s.borderLeftWidth].join(' ');
+    });
+    expect(await edges(0)).toBe('2px 0px 2px 2px');
+    expect(await edges(cols - 1)).toBe('2px 2px 2px 0px');
+
+    await button('Resize rows…').click();
+    await expect(page.getByTestId('resize-sheet')).toContainText('Applies to 1 row.');
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('resize-sheet')).not.toBeVisible();
 
     await colHeader.nth(0).click();
-    await bar.getByRole('button', { name: 'Insert 1 column left' }).click();
-    await expect(cell(1, 2)).toHaveText('20');
+    await expect(button('Insert 1 row above')).toHaveCount(0);
+    await button('Insert 1 column left').click();
+    await expect(cell(1, 1)).toHaveText('20');
     await expect(colHeader).toHaveCount(cols + 1);
-    await bar.getByRole('button', { name: 'Clear selection' }).click();
-    await expect(tabs).toBeVisible();
+
+    // A cell takes the selection back.
+    await cell(1, 1).click();
+    await expect(page.locator('.datagrid-col-header.selected')).toHaveCount(0);
+    await expect(button('Insert 1 column left')).toHaveCount(0);
   });
 });

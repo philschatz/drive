@@ -28,7 +28,6 @@ import { buildFormatCache, buildIndexMaps, formatDisplayValue, showsAccountingSy
 import type { CellRefInfo } from './formatting';
 import type { DataGridCellFormat, DataGridChart } from '../../../../shared/schemas/datagrid';
 import { SheetTabsBar } from './SheetTabsBar';
-import { LineActionsBar } from './LineActionsBar';
 import { useTouchContextMenu } from './useTouchContextMenu';
 import { CalcProgress } from './CalcProgress';
 import { createProgressStore } from './hf-progress';
@@ -63,6 +62,7 @@ const CUSTOM_FN_NAMES = [
 const CUT_OFF_TOAST = 'datagrid-cut-off';
 
 const NO_RANGES: CellRange[] = [];
+const NO_LINES: Set<number> = new Set();
 
 /** The key that adds to the selection: Cmd on a Mac, where Ctrl+click is a right-click. */
 const isAddKey = (e: MouseEvent) => (/Mac/.test(navigator.platform) ? e.metaKey : e.ctrlKey || e.metaKey);
@@ -77,16 +77,45 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
   const [selectionAnchor, setSelectionAnchor] = useState<[number, number] | null>(null);
   // The other pieces of a Ctrl+click selection, beside the active range above.
   const [extraRanges, setExtraRanges] = useState<CellRange[]>(NO_RANGES);
-  // Moving the active cell drops the other pieces. Only what extends such a
-  // selection (Ctrl+press, a drag, Shift) uses `setActiveCell` and keeps them.
+  const [selectedRows, setSelectedRows] = useState<Set<number>>(NO_LINES);
+  const [selectedCols, setSelectedCols] = useState<Set<number>>(NO_LINES);
+  const dropOtherSelections = useCallback(() => {
+    setExtraRanges(NO_RANGES);
+    setSelectedRows(NO_LINES);
+    setSelectedCols(NO_LINES);
+  }, []);
+  // Moving the active cell drops the other pieces, and the selected headers. Only
+  // what extends a selection (Ctrl+press, a drag, Shift) uses `setActiveCell`.
   const setSelectedCell = useCallback((cell: StateUpdater<[number, number] | null>) => {
     setActiveCell(cell);
-    setExtraRanges(NO_RANGES);
+    dropOtherSelections();
+  }, []);
+  /**
+   * Select whole rows or columns; none deselects. Their cells are selected as a
+   * range too, so Copy, Clear and formatting act on them. The active cell is the
+   * first one: a paste goes there.
+   */
+  const selectLines = useCallback((kind: 'row' | 'col', lines: Set<number>) => {
+    dropOtherSelections();
+    if (lines.size === 0) {
+      setActiveCell(null);
+      setSelectionAnchor(null);
+      return;
+    }
+    const first = Math.min(...lines);
+    const last = Math.max(...lines);
+    if (kind === 'row') {
+      setSelectedRows(lines);
+      setActiveCell([0, first]);
+      setSelectionAnchor([Math.max(0, visibleColIdsRef.current.length - 1), last]);
+    } else {
+      setSelectedCols(lines);
+      setActiveCell([first, 0]);
+      setSelectionAnchor([last, Math.max(0, visibleRowIdsRef.current.length - 1)]);
+    }
   }, []);
   const [editingCell, setEditingCell] = useState<[number, number] | null>(null);
   const [editValue, setEditValue] = useState('');
-  const [selectedRows, setSelectedRows] = useState<Set<number>>(new Set());
-  const [selectedCols, setSelectedCols] = useState<Set<number>>(new Set());
   // Mirrors of the header selections, so the (identity-stable) context-menu and
   // long-press handlers always see the current selection.
   const selectedRowsRef = useRef(selectedRows);
@@ -483,7 +512,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
     const origRow = sortedRowIds.indexOf(rowId);
     const origCol = sortedColIds.indexOf(colId);
     const display = raw.startsWith('=') ? internalToA1(raw, origRow, origCol, sortedRowIds, sortedColIds, sheetNameLookup, sheetRowColLookup) : raw;
-    setExtraRanges(NO_RANGES);
+    dropOtherSelections();
     setEditingCell([col, row]);
     setEditValue(display);
   }, [visibleColIds, visibleRowIds, sortedColIds, sortedRowIds, currentSheetId, sheetNameLookup, sheetRowColLookup]);
@@ -516,8 +545,6 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
   const selectCell = useCallback((col: number, row: number) => {
     setSelectedCell([col, row]);
     setSelectionAnchor(null);
-    setSelectedRows(new Set());
-    setSelectedCols(new Set());
     tableRef.current?.focus();
   }, []);
 
@@ -602,20 +629,16 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
   const handleHeaderClick = useCallback((type: 'row' | 'col', index: number, e: MouseEvent) => {
     if (justDraggedRef.current) return;
     const isRow = type === 'row';
-    if (isRow) setSelectedCols(new Set());
-    else setSelectedRows(new Set());
-    setSelectedCell(null);
     setContextMenu(null);
     const lastRef = isRow ? lastClickedRowRef : lastClickedColRef;
-    const setSelected = isRow ? setSelectedRows : setSelectedCols;
     if (e.shiftKey && lastRef.current != null) {
       const from = Math.min(lastRef.current, index);
       const to = Math.max(lastRef.current, index);
       const range = new Set<number>();
       for (let i = from; i <= to; i++) range.add(i);
-      setSelected(range);
+      selectLines(type, range);
     } else {
-      setSelected(new Set([index]));
+      selectLines(type, new Set([index]));
       lastRef.current = index;
     }
   }, []);
@@ -647,13 +670,8 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
         dragging = true;
 
         if (!currentSelected.has(index)) {
-          if (type === 'row') {
-            setSelectedRows(new Set([index]));
-            lastClickedRowRef.current = index;
-          } else {
-            setSelectedCols(new Set([index]));
-            lastClickedColRef.current = index;
-          }
+          selectLines(type, new Set([index]));
+          (type === 'row' ? lastClickedRowRef : lastClickedColRef).current = index;
           dragRef.current = { type, indices: [index] };
         } else {
           dragRef.current = { type, indices };
@@ -814,35 +832,12 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
    * already in the selection.
    */
   const openHeaderMenu = useCallback((kind: 'row' | 'col', index: number) => {
-    const lastCol = visibleColIdsRef.current.length - 1;
-    const lastRow = visibleRowIdsRef.current.length - 1;
-    if (kind === 'row') {
-      const indices = selectedRowsRef.current.has(index)
-        ? [...selectedRowsRef.current].sort((a, b) => a - b)
-        : [index];
-      if (!selectedRowsRef.current.has(index)) {
-        setSelectedRows(new Set([index]));
-        setSelectedCols(new Set());
-        lastClickedRowRef.current = index;
-      }
-      // Span the rows as a cell range too, so the range-based commands
-      // (Cut / Copy / Clear / formatting) act on the whole row.
-      setSelectionAnchor([0, indices[0]]);
-      setSelectedCell([Math.max(0, lastCol), indices[indices.length - 1]]);
-      setContextMenu({ type: 'row', indices });
-    } else {
-      const indices = selectedColsRef.current.has(index)
-        ? [...selectedColsRef.current].sort((a, b) => a - b)
-        : [index];
-      if (!selectedColsRef.current.has(index)) {
-        setSelectedCols(new Set([index]));
-        setSelectedRows(new Set());
-        lastClickedColRef.current = index;
-      }
-      setSelectionAnchor([indices[0], 0]);
-      setSelectedCell([indices[indices.length - 1], Math.max(0, lastRow)]);
-      setContextMenu({ type: 'col', indices });
-    }
+    const isRow = kind === 'row';
+    const selected = (isRow ? selectedRowsRef : selectedColsRef).current;
+    const lines = selected.has(index) ? selected : new Set([index]);
+    if (lines !== selected) (isRow ? lastClickedRowRef : lastClickedColRef).current = index;
+    selectLines(kind, lines);
+    if (canEditRef.current) setContextMenu({ type: kind, indices: [...lines].sort((a, b) => a - b) });
   }, []);
 
   const handleHeaderContextMenu = useCallback((kind: 'row' | 'col', index: number, e: MouseEvent) => {
@@ -850,16 +845,6 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
       // Read-only: selecting via right-click still works, but no menu opens.
       e.preventDefault();
       e.stopPropagation();
-      const isRow = kind === 'row';
-      const selectedRef = isRow ? selectedRowsRef : selectedColsRef;
-      if (!selectedRef.current.has(index)) {
-        if (isRow) setSelectedRows(new Set([index]));
-        else setSelectedCols(new Set([index]));
-        if (isRow) setSelectedCols(new Set());
-        else setSelectedRows(new Set());
-        setSelectedCell(null);
-      }
-      return;
     }
     openHeaderMenu(kind, index);
   }, [openHeaderMenu]);
@@ -878,7 +863,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
     if (e.key === 'Escape') {
       if (editingCell) { cancelEdit(); return; }
-      if (selectionAnchor || hasSeparateRanges) { setSelectionAnchor(null); setExtraRanges(NO_RANGES); return; }
+      if (selectionAnchor || hasSeparateRanges) { setSelectionAnchor(null); dropOtherSelections(); return; }
       // Nothing to cancel — leave focus mode (deselect the cell).
       setSelectedCell(null);
       return;
@@ -900,6 +885,8 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
     if (e.shiftKey && (e.key === 'ArrowRight' || e.key === 'ArrowLeft' || e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
       e.preventDefault();
       if (!selectionAnchor) setSelectionAnchor([col, row]);
+      setSelectedRows(NO_LINES);
+      setSelectedCols(NO_LINES);
       let nc = col, nr = row;
       if (e.key === 'ArrowRight') nc = Math.min(col + 1, visibleColIds.length - 1);
       else if (e.key === 'ArrowLeft') nc = Math.max(col - 1, 0);
@@ -920,7 +907,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
       if (!canEditRef.current) return;
       e.preventDefault();
       setSelectionAnchor(null);
-      setExtraRanges(NO_RANGES);
+      dropOtherSelections();
       setEditingCell([col, row]);
       setEditValue(e.key);
       pendingEditorFocusRef.current = true;
@@ -1264,15 +1251,17 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
 
   const currentRowIndices = useMemo(() => {
     if (selectedRows.size > 0) return [...selectedRows].sort((a, b) => a - b);
+    if (selectedCols.size > 0) return []; // whole columns have no row of their own
     if (selectedCell) return [selectedCell[1]];
     return [];
-  }, [selectedRows, selectedCell]);
+  }, [selectedRows, selectedCols, selectedCell]);
 
   const currentColIndices = useMemo(() => {
     if (selectedCols.size > 0) return [...selectedCols].sort((a, b) => a - b);
+    if (selectedRows.size > 0) return [];
     if (selectedCell) return [selectedCell[0]];
     return [];
-  }, [selectedCols, selectedCell]);
+  }, [selectedRows, selectedCols, selectedCell]);
 
   const currentCellFormat = useMemo(() => {
     if (!selectedCell) return undefined;
@@ -1374,8 +1363,9 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
     setSelectionAnchor,
     setSelectedCell,
     setContextMenu,
-    setSelectedRows,
-    setSelectedCols,
+    // Where a command's rows or columns went (none once deleted or hidden).
+    setSelectedRows: (rows) => { if (rows.size + selectedRows.size > 0) selectLines('row', rows); },
+    setSelectedCols: (cols) => { if (cols.size + selectedCols.size > 0) selectLines('col', cols); },
     undo,
     redo,
     formatCache,
@@ -1456,7 +1446,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
   }, []);
 
   const focusMode = selectedCell !== null;
-  // Whole rows or columns selected by their headers, to insert beside or delete.
+  // Whole rows or columns selected by their headers: the bottom bar gets their actions.
   const lineSelection = !canEdit || editingCell ? null
     : selectedRows.size > 0 ? 'row' : selectedCols.size > 0 ? 'col' : null;
 
@@ -1468,7 +1458,8 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
   // cell in the lowest strip of the grid: scroll that cell above it. Not while
   // the mouse is down, or the next move would select the row now under it.
   useLayoutEffect(() => {
-    if (!selectedCell) return;
+    // Whole columns start at the first row: no reason to leave the one on screen.
+    if (!selectedCell || selectedCols.size > 0) return;
     const [col, row] = selectedCell;
     const reveal = () => { if (row >= frozenRowCount) scrollCellIntoView(col, row, { verticalOnly: true }); };
     if (cellDragRef.current) revealOnReleaseRef.current = reveal;
@@ -1574,7 +1565,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
   const insertFunction = (name: string) => {
     if (!canEditRef.current || !selectedCell) return;
     if (!editingCell) {
-      setExtraRanges(NO_RANGES);
+      dropOtherSelections();
       setEditingCell([...selectedCell] as [number, number]);
       setEditValue(`=${name}(`);
       pendingEditorFocusRef.current = true;
@@ -1653,8 +1644,6 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
                                 onSelectAll={() => {
                                   if (visibleColIds.length === 0 || visibleRowIds.length === 0) return;
                                   setContextMenu(null);
-                                  setSelectedRows(new Set());
-                                  setSelectedCols(new Set());
                                   setSelectedCell([0, 0]);
                                   setSelectionAnchor([visibleColIds.length - 1, visibleRowIds.length - 1]);
                                 }}
@@ -1787,7 +1776,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
                                             return (
                                               <td
                                                 key={colId}
-                                                className={'datagrid-cell' + (dropdown ? ' has-dropdown' : '') + (cellCharts ? ' has-chart' : '') + (isSelected && !refInfo && !isEditing ? ' selected' : '') + (isCopied ? ' copied' : '') + (isEditing ? ' editing' : '') + (inRange ? ' in-range' : '') + (inAutofillTarget ? ' autofill-target' : '') + (isRowSelected || selectedCols.has(ci) ? ' header-selected' : '') + (peers ? ' peer-focused' : '') + (refInfo ? ' formula-ref-highlight' : '') + (isMcSource ? ' dist-source' : mcStats ? ' dist-dependent' : '') + (spillTargetsRef.current.has(`${effectiveSheetId}:${rowId}:${colId}`) ? ' spill-target' : '') + (isEvaluating ? ' evaluating' : '') + frozenClass}
+                                                className={'datagrid-cell' + (dropdown ? ' has-dropdown' : '') + (cellCharts ? ' has-chart' : '') + (isSelected && !refInfo && !isEditing ? ' selected' : '') + (isCopied ? ' copied' : '') + (isEditing ? ' editing' : '') + (inRange ? ' in-range' : '') + (inAutofillTarget ? ' autofill-target' : '') + (peers ? ' peer-focused' : '') + (refInfo ? ' formula-ref-highlight' : '') + (isMcSource ? ' dist-source' : mcStats ? ' dist-dependent' : '') + (spillTargetsRef.current.has(`${effectiveSheetId}:${rowId}:${colId}`) ? ' spill-target' : '') + (isEvaluating ? ' evaluating' : '') + frozenClass}
                                                 style={Object.keys(cellStyle).length > 0 ? cellStyle : undefined}
                                                 title={mcStats ? `μ=${mcStats.mean.toFixed(2)} σ=${mcStats.stdev.toFixed(2)} [P5=${mcStats.p5.toFixed(2)}, P95=${mcStats.p95.toFixed(2)}]` : peers ? `${peerDisplayName(peers.peerId, peers.userGroupId)} is editing` : cellCharts ? 'Shows a chart' : undefined}
                                                 data-cell-col={ci}
@@ -1808,6 +1797,8 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
                                                   } else if (e.shiftKey && selectedCell) {
                                                     if (!selectionAnchor) setSelectionAnchor([...selectedCell] as [number, number]);
                                                     setActiveCell([ci, ri]);
+                                                    setSelectedRows(NO_LINES);
+                                                    setSelectedCols(NO_LINES);
                                                     tableRef.current?.focus();
                                                   } else {
                                                     selectCell(ci, ri);
@@ -1920,6 +1911,16 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
                                                 ) : (
                                                   <div className="datagrid-dropdown-hint material-symbols-outlined datagrid-dropdown-glyph" aria-hidden="true" />
                                                 ))}
+                                                {inRange && (
+                                                  <div
+                                                    className={'selection-tint'
+                                                      + (inRanges(selectionRanges, ci, ri - 1) ? '' : ' edge-t')
+                                                      + (inRanges(selectionRanges, ci + 1, ri) ? '' : ' edge-r')
+                                                      + (inRanges(selectionRanges, ci, ri + 1) ? '' : ' edge-b')
+                                                      + (inRanges(selectionRanges, ci - 1, ri) ? '' : ' edge-l')}
+                                                    aria-hidden="true"
+                                                  />
+                                                )}
                                                 {cellCharts && !isEditing && (
                                                   <div className="datagrid-chart-icon material-symbols-outlined" data-testid="chart-icon" aria-hidden="true" />
                                                 )}
@@ -1988,7 +1989,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
                   </ContextMenu>
 
                   <CalcProgress store={calcProgress} />
-                  {!focusMode && !lineSelection && (
+                  {!focusMode && (
                     <SheetTabsBar
                       sheets={sheetOrder}
                       diffSheets={diffSheets}
@@ -2025,21 +2026,6 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
           if (!stats) return null;
           return <DistributionPanel stats={stats} isSource={mcResults.sources.has(cellKey)} />;
         })()}
-
-        {/* In place of the sheet tabs, or above the focus-mode bar: a right-click
-          on a header selects the cells of its row or column as well. */}
-        {lineSelection && columnDefs.length > 0 && doc2 && (
-          <LineActionsBar
-            kind={lineSelection}
-            resolveCommand={commands.resolveById}
-            onClose={() => {
-              setSelectedRows(new Set());
-              setSelectedCols(new Set());
-              setSelectedCell(null);
-              setSelectionAnchor(null);
-            }}
-          />
-        )}
 
         {/* Focus-mode bottom bar: the (single) cell editor + quick actions.
           Mounted only while a cell is selected so CodeMirror never loads at
@@ -2096,6 +2082,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
             onInsertFormula={() => setFormulaInsertOpen(true)}
             aggregates={aggregateChips}
             multiSelect={isMultiSelect && !editingCell}
+            lineSelection={lineSelection}
           />
         )}
         <GridSheets

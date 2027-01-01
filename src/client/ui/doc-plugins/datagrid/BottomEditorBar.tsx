@@ -52,6 +52,21 @@ function ColorQuickButton({
   );
 }
 
+/**
+ * What the bar offers for whole rows or columns: command id, and the icon where
+ * the menu's differs. Freezing is left to the sheet options and the menu.
+ */
+const LINE_ACTIONS: Record<'row' | 'col', [id: string, icon?: string][]> = {
+  row: [
+    ['insert-row-above', 'add_row_above'], ['insert-row-below', 'add_row_below'], ['delete-rows'],
+    ['move-rows-up'], ['move-rows-down'], ['set-row-height'], ['hide-rows'],
+  ],
+  col: [
+    ['insert-col-left', 'add_column_left'], ['insert-col-right', 'add_column_right'], ['delete-cols'],
+    ['move-cols-left'], ['move-cols-right'], ['set-col-width'], ['hide-cols'],
+  ],
+};
+
 function QuickActionButton({
   entry,
   overrideIcon,
@@ -102,6 +117,7 @@ export function BottomEditorBar({
   onInsertFormula,
   aggregates,
   multiSelect,
+  lineSelection,
 }: {
   value: string;
   onInput: (v: string) => void;
@@ -131,6 +147,8 @@ export function BottomEditorBar({
   /** Multi-cell selection: the (single-cell) editor is hidden — row 1 shows
    * the aggregates instead (or collapses when there's nothing numeric). */
   multiSelect: boolean;
+  /** Whole rows or columns are selected: their actions come before the formatting. */
+  lineSelection?: 'row' | 'col' | null;
 }) {
   const [formulaFocused, setFormulaFocused] = useState(false);
   const alignBtnRef = useRef<HTMLButtonElement>(null);
@@ -236,6 +254,14 @@ export function BottomEditorBar({
           </div>
         ) : (
           <div className="flex items-center gap-0.5 px-1 overflow-x-auto flex-1 min-w-0" data-testid="quick-actions-row">
+            {lineSelection && (
+              <>
+                {LINE_ACTIONS[lineSelection].map(([id, icon]) => (
+                  <QuickActionButton key={id} entry={resolveCommand(id)} overrideIcon={icon} />
+                ))}
+                <div className="self-stretch my-2 mx-1 border-l border-outline-variant shrink-0" />
+              </>
+            )}
             <QuickActionButton entry={resolveCommand('toggle-bold')} />
             <QuickActionButton entry={resolveCommand('toggle-strikethrough')} />
             {onOpenColor && (
@@ -283,8 +309,12 @@ export function BottomEditorBar({
                 onClick={() => onOpenColor('fill')}
               />
             )}
-            <QuickActionButton entry={resolveCommand('insert-row-below')} overrideIcon="add_row_below" />
-            <QuickActionButton entry={resolveCommand('insert-col-right')} overrideIcon="add_column_right" />
+            {!lineSelection && (
+              <>
+                <QuickActionButton entry={resolveCommand('insert-row-below')} overrideIcon="add_row_below" />
+                <QuickActionButton entry={resolveCommand('insert-col-right')} overrideIcon="add_column_right" />
+              </>
+            )}
           </div>
         )}
         {onOpenFormat && (
