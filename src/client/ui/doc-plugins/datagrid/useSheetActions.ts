@@ -9,7 +9,7 @@ import type { GridCommandContext } from './commands';
 import type { FormulaHighlight } from './FormulaEditor';
 
 export type SheetContextMenuState = { type: 'row' | 'col' | 'cell'; indices: number[] } | null;
-export type ClipboardSourceState = { minRow: number; maxRow: number; minCol: number; maxCol: number } | null;
+export type ClipboardSourceState = { minRow: number; maxRow: number; minCol: number; maxCol: number }[] | null;
 
 /**
  * Sheet-management handlers (select/add/rename/delete/hide/unhide/reorder).

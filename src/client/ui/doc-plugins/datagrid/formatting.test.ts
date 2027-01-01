@@ -99,6 +99,19 @@ describe('buildCellStyle: history diff overlay', () => {
   });
 });
 
+describe('buildCellStyle: copied ranges', () => {
+  it('draws a border round each piece, and none between them', () => {
+    const one = (ci: number) => ({ minCol: ci, maxCol: ci, minRow: 0, maxRow: 0 });
+    const border = (ci: number) => buildCellStyleForDiff({
+      format: undefined, display: '5', conditionalFormats: undefined, rowId: 'r1', colId: 'c1',
+      cfRowIdxMap: new Map(), cfColIdxMap: new Map(), condFormatResults: null,
+      peers: undefined, refInfo: undefined, clipboardSource: [one(0), one(2)], ci, ri: 0,
+      isFrozenCol: false, isFrozenRow: false, frozenColOffsets: [], frozenRowTop: undefined, isSpillTarget: false,
+    }).style.borderLeft;
+    expect([0, 1, 2].map(ci => border(ci)?.includes('dashed') ?? false)).toEqual([true, false, true]);
+  });
+});
+
 describe('showsAccountingSymbol', () => {
   const accounting = '_($* #,##0.00_);_($* (#,##0.00);_($* "-"_);_(@_)';
   it('puts a $ beside a number, zero included', () => {

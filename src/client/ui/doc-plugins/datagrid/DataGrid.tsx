@@ -1,4 +1,4 @@
-import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'preact/hooks';
+import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo, type StateUpdater } from 'preact/hooks';
 import { updateDoc, getWorkerPeerId, getWorkerUserGroupId } from '../../worker-api';
 import { peerColor, useFocusPath, usePresence } from '../../common/presence';
 import { DocumentTitleBar } from '../../common/DocumentTitleBar';
@@ -20,6 +20,8 @@ import { showToast, upsertToast } from '@/components/ui/toast';
 import { type FormulaEditorApi, type FormulaHighlight, isRange } from './FormulaEditor';
 import { BottomEditorBar, type AggregateChip } from './BottomEditorBar';
 import { computeSelectionAggregates } from './aggregates';
+import { getEffectiveRange, type CellRange } from './clipboard';
+import { inRanges, removeCell, joinedLines, forEachCell } from './selection';
 import { pointToCell, buildRowOffsets, rowAtOffset } from './grid-geometry';
 import { useHideOnScroll } from '../../common/useHideOnScroll';
 import { buildFormatCache, buildIndexMaps, formatDisplayValue, showsAccountingSymbol, buildCellStyle } from './formatting';
@@ -60,14 +62,27 @@ const CUSTOM_FN_NAMES = [
 
 const CUT_OFF_TOAST = 'datagrid-cut-off';
 
+const NO_RANGES: CellRange[] = [];
+
+/** The key that adds to the selection: Cmd on a Mac, where Ctrl+click is a right-click. */
+const isAddKey = (e: MouseEvent) => (/Mac/.test(navigator.platform) ? e.metaKey : e.ctrlKey || e.metaKey);
+
 export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId?: string; readOnly?: boolean; path?: string }) {
   // Read initial sheet from URL — prefer router-provided sheetId, fall back to parsing hash
   const initialSheetId = sheetId
     || (docId ? window.location.hash.match(/\/sheets\/([^/?#]+)/)?.[1] : undefined);
   const [gridName, setGridName] = useState('Spreadsheet');
   const [, setTick] = useState(0);
-  const [selectedCell, setSelectedCell] = useState<[number, number] | null>(null);
+  const [selectedCell, setActiveCell] = useState<[number, number] | null>(null);
   const [selectionAnchor, setSelectionAnchor] = useState<[number, number] | null>(null);
+  // The other pieces of a Ctrl+click selection, beside the active range above.
+  const [extraRanges, setExtraRanges] = useState<CellRange[]>(NO_RANGES);
+  // Moving the active cell drops the other pieces. Only what extends such a
+  // selection (Ctrl+press, a drag, Shift) uses `setActiveCell` and keeps them.
+  const setSelectedCell = useCallback((cell: StateUpdater<[number, number] | null>) => {
+    setActiveCell(cell);
+    setExtraRanges(NO_RANGES);
+  }, []);
   const [editingCell, setEditingCell] = useState<[number, number] | null>(null);
   const [editValue, setEditValue] = useState('');
   const [selectedRows, setSelectedRows] = useState<Set<number>>(new Set());
@@ -158,7 +173,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
   }, []);
 
   const [autofillTarget, setAutofillTarget] = useState<{ minCol: number; maxCol: number; minRow: number; maxRow: number } | null>(null);
-  const [clipboardSource, setClipboardSource] = useState<{ minRow: number; maxRow: number; minCol: number; maxCol: number } | null>(null);
+  const [clipboardSource, setClipboardSource] = useState<CellRange[] | null>(null);
   const [condFormatOpen, setCondFormatOpen] = useState(false);
   const [sheetListOpen, setSheetListOpen] = useState(false);
   const [sheetOptionsOpen, setSheetOptionsOpen] = useState(false);
@@ -470,6 +485,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
     const origRow = sortedRowIds.indexOf(rowId);
     const origCol = sortedColIds.indexOf(colId);
     const display = raw.startsWith('=') ? internalToA1(raw, origRow, origCol, sortedRowIds, sortedColIds, sheetNameLookup, sheetRowColLookup) : raw;
+    setExtraRanges(NO_RANGES);
     setEditingCell([col, row]);
     setEditValue(display);
   }, [visibleColIds, visibleRowIds, sortedColIds, sortedRowIds, currentSheetId, sheetNameLookup, sheetRowColLookup]);
@@ -564,15 +580,24 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
     };
   }, [selectedCell, selectionAnchor]);
 
-  const isMultiSelect = selectionAnchor !== null && selectedCell !== null && (selectionAnchor[0] !== selectedCell[0] || selectionAnchor[1] !== selectedCell[1]);
+  // Every selected range, the active one last.
+  const selectionRanges = useMemo(() => {
+    const active = getEffectiveRange(selectedCell, selectionAnchor);
+    return active ? [...extraRanges, active] : NO_RANGES;
+  }, [selectedCell, selectionAnchor, extraRanges]);
+  const hasSeparateRanges = selectionRanges.length > 1;
+  const canCopy = useMemo(() => !hasSeparateRanges || joinedLines(selectionRanges) !== null, [hasSeparateRanges, selectionRanges]);
+
+  const isMultiSelect = hasSeparateRanges
+    || (selectionAnchor !== null && selectedCell !== null && (selectionAnchor[0] !== selectedCell[0] || selectionAnchor[1] !== selectedCell[1]));
 
   // Autofill handle: show at bottom-right of selection when not editing (and editable)
   const autofillHandleCell = useMemo(() => {
-    if (editingCell || !canEdit) return null;
+    if (editingCell || !canEdit || hasSeparateRanges) return null;
     if (selectionRange && isMultiSelect) return [selectionRange.maxCol, selectionRange.maxRow] as [number, number];
     if (selectedCell) return selectedCell;
     return null;
-  }, [editingCell, canEdit, selectionRange, isMultiSelect, selectedCell]);
+  }, [editingCell, canEdit, hasSeparateRanges, selectionRange, isMultiSelect, selectedCell]);
 
   // -- Header selection handlers --
 
@@ -893,7 +918,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
     if (e.key === 'Escape') {
       if (editingCell) { cancelEdit(); return; }
-      if (selectionAnchor) { setSelectionAnchor(null); return; }
+      if (selectionAnchor || hasSeparateRanges) { setSelectionAnchor(null); setExtraRanges(NO_RANGES); return; }
       // Nothing to cancel — leave focus mode (deselect the cell).
       setSelectedCell(null);
       return;
@@ -920,7 +945,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
       else if (e.key === 'ArrowLeft') nc = Math.max(col - 1, 0);
       else if (e.key === 'ArrowDown') nr = Math.min(row + 1, visibleRowIds.length - 1);
       else if (e.key === 'ArrowUp') nr = Math.max(row - 1, 0);
-      setSelectedCell([nc, nr]);
+      setActiveCell([nc, nr]);
       scrollCellIntoView(nc, nr);
       return;
     }
@@ -935,6 +960,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
       if (!canEditRef.current) return;
       e.preventDefault();
       setSelectionAnchor(null);
+      setExtraRanges(NO_RANGES);
       setEditingCell([col, row]);
       setEditValue(e.key);
       pendingEditorFocusRef.current = true;
@@ -946,7 +972,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
       selectCell(newCol, newRow);
       scrollCellIntoView(newCol, newRow);
     }
-  }, [editingCell, selectedCell, selectionAnchor, selectionRange, visibleColIds, visibleRowIds, startEditing, selectCell, cancelEdit, scrollCellIntoView]);
+  }, [editingCell, selectedCell, selectionAnchor, hasSeparateRanges, visibleColIds, visibleRowIds, startEditing, selectCell, cancelEdit, scrollCellIntoView]);
 
   useEffect(() => {
     const el = tableRef.current;
@@ -1000,10 +1026,10 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
       if (col !== anchor[0] || row !== anchor[1]) {
         cellDragRef.current.chartIds = undefined;
         setSelectionAnchor(anchor);
-        setSelectedCell([col, row]);
+        setActiveCell([col, row]);
       } else {
         setSelectionAnchor(null);
-        setSelectedCell(anchor);
+        setActiveCell(anchor);
       }
     };
     const onMouseUp = () => {
@@ -1310,13 +1336,12 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
   /** A new dropdown over the selection, opened on its "Choices from" field. */
   const openNewDropdown = () => {
     if (!selectedCell) return;
-    const r = selectionRange ?? { minCol: selectedCell[0], maxCol: selectedCell[0], minRow: selectedCell[1], maxRow: selectedCell[1] };
-    const range = {
+    const ranges = selectionRanges.map(r => ({
       rangeRowStart: visibleRowIds[r.minRow], rangeRowEnd: visibleRowIds[r.maxRow],
       rangeColStart: visibleColIds[r.minCol], rangeColEnd: visibleColIds[r.maxCol],
-    };
-    if (Object.values(range).some(id => !id)) return;
-    setDropdownUi({ kind: 'edit', ruleId: shortId(), newRanges: { [shortId()]: range } });
+    }));
+    if (ranges.some(range => Object.values(range).some(id => !id))) return;
+    setDropdownUi({ kind: 'edit', ruleId: shortId(), newRanges: Object.fromEntries(ranges.map(range => [shortId(), range])) });
   };
 
   // The selected cell's charts, if it shows any.
@@ -1331,7 +1356,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
    * selection's first cell.
    */
   const openNewChart = () => {
-    if (!selectedCell || !effectiveSheetId) return;
+    if (!selectedCell || !effectiveSheetId || hasSeparateRanges) return;
     const r = selectionRange ?? { minCol: selectedCell[0], maxCol: selectedCell[0], minRow: selectedCell[1], maxRow: selectedCell[1] };
     const many = r.maxCol > r.minCol || r.maxRow > r.minRow;
     const r0 = visibleRowOriginalIndices[r.minRow];
@@ -1363,6 +1388,8 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
     currentCellFormat,
     selectedHasDropdown: selectedDropdown !== null,
     selectedHasChart: !!selectedCharts,
+    hasSeparateRanges,
+    canCopy,
   };
   const commandCtx: GridCommandContext = {
     sheet: doc2 ?? null,
@@ -1376,6 +1403,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
     visibleColIds,
     selectedCell,
     selectionAnchor,
+    extraRanges,
     currentRowIndices,
     currentColIndices,
     selectedRows,
@@ -1488,9 +1516,31 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
 
   // Effective selection rectangle (single cell = 1×1) — drives the corner
   // decorations and the inside-the-selection touch-resize gesture.
-  const selRect = selectedCell
+  // Separate pieces have none.
+  const selRect = selectedCell && !hasSeparateRanges
     ? (selectionRange ?? { minCol: selectedCell[0], maxCol: selectedCell[0], minRow: selectedCell[1], maxRow: selectedCell[1] })
     : null;
+
+  /** Ctrl+press: add the cell to the selection and start a drag from it, or take it out. */
+  const pressWithAddKey = (col: number, row: number) => {
+    setSelectedRows(new Set());
+    setSelectedCols(new Set());
+    tableRef.current?.focus();
+    if (!inRanges(selectionRanges, col, row)) {
+      setExtraRanges(selectionRanges);
+      setActiveCell([col, row]);
+      setSelectionAnchor(null);
+      cellDragRef.current = { anchor: [col, row] };
+      return;
+    }
+    const rest = removeCell(selectionRanges, col, row);
+    const active = rest.pop();
+    if (!active) return; // the only cell stays selected
+    const single = active.minCol === active.maxCol && active.minRow === active.maxRow;
+    setExtraRanges(rest);
+    setActiveCell([active.maxCol, active.maxRow]);
+    setSelectionAnchor(single ? null : [active.minCol, active.minRow]);
+  };
 
   const exitFocusMode = () => {
     commitEdit();
@@ -1512,21 +1562,19 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
   // They replace the (single-cell) editor in the bottom bar — never while an
   // edit is in progress.
   let aggregateChips: AggregateChip[] | null = null;
-  if (focusMode && selectionRange && isMultiSelect && !editingCell && doc2) {
+  if (focusMode && isMultiSelect && !editingCell && doc2) {
     const cells: { display: string; numFmt?: string }[] = [];
     const MAX_AGG_CELLS = 5000; // bound the per-render work on huge selections
-    outer: for (let r = selectionRange.minRow; r <= selectionRange.maxRow; r++) {
-      for (let c = selectionRange.minCol; c <= selectionRange.maxCol; c++) {
-        if (cells.length >= MAX_AGG_CELLS) break outer;
-        const rowId = visibleRowIds[r];
-        const colId = visibleColIds[c];
-        if (!rowId || !colId) continue;
-        const raw = doc2.cells[`${rowId}:${colId}`]?.value || '';
-        const display = getDisplayValue(computedValues, raw, effectiveSheetId ?? '', rowId, colId);
-        const numFmt = formatCache.get(`${visibleRowOriginalIndices[r]}:${visibleColOriginalIndices[c]}`)?.numFmt;
-        cells.push({ display, numFmt });
-      }
-    }
+    forEachCell(selectionRanges, (c, r) => {
+      if (cells.length >= MAX_AGG_CELLS) return false;
+      const rowId = visibleRowIds[r];
+      const colId = visibleColIds[c];
+      if (!rowId || !colId) return;
+      const raw = doc2.cells[`${rowId}:${colId}`]?.value || '';
+      const display = getDisplayValue(computedValues, raw, effectiveSheetId ?? '', rowId, colId);
+      const numFmt = formatCache.get(`${visibleRowOriginalIndices[r]}:${visibleColOriginalIndices[c]}`)?.numFmt;
+      cells.push({ display, numFmt });
+    });
     const agg = computeSelectionAggregates(cells);
     if (agg) {
       const fmt = (n: number) => {
@@ -1563,6 +1611,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
   const insertFunction = (name: string) => {
     if (!canEditRef.current || !selectedCell) return;
     if (!editingCell) {
+      setExtraRanges(NO_RANGES);
       setEditingCell([...selectedCell] as [number, number]);
       setEditValue(`=${name}(`);
       pendingEditorFocusRef.current = true;
@@ -1743,7 +1792,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
                                             if (mcStats && !display.startsWith('#')) {
                                               display = formatDistValue(mcStats.mean, mcStats.stdev);
                                             }
-                                            const inRange = selectionRange && ci >= selectionRange.minCol && ci <= selectionRange.maxCol && ri >= selectionRange.minRow && ri <= selectionRange.maxRow;
+                                            const inRange = isMultiSelect && inRanges(selectionRanges, ci, ri);
                                             const inAutofillTarget = autofillTarget && ci >= autofillTarget.minCol && ci <= autofillTarget.maxCol && ri >= autofillTarget.minRow && ri <= autofillTarget.maxRow;
                                             const showAutofillHandle = autofillHandleCell && autofillHandleCell[0] === ci && autofillHandleCell[1] === ri && !autofillDragRef.current;
 
@@ -1776,7 +1825,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
                                             return (
                                               <td
                                                 key={colId}
-                                                className={'datagrid-cell' + (dropdown ? ' has-dropdown' : '') + (cellCharts ? ' has-chart' : '') + (isSelected && !refInfo && !isEditing ? ' selected' : '') + (isEditing ? ' editing' : '') + (inRange && isMultiSelect ? ' in-range' : '') + (inAutofillTarget ? ' autofill-target' : '') + (isRowSelected || selectedCols.has(ci) ? ' header-selected' : '') + (peers ? ' peer-focused' : '') + (refInfo ? ' formula-ref-highlight' : '') + (isMcSource ? ' dist-source' : mcStats ? ' dist-dependent' : '') + (spillTargetsRef.current.has(`${effectiveSheetId}:${rowId}:${colId}`) ? ' spill-target' : '') + (isEvaluating ? ' evaluating' : '') + frozenClass}
+                                                className={'datagrid-cell' + (dropdown ? ' has-dropdown' : '') + (cellCharts ? ' has-chart' : '') + (isSelected && !refInfo && !isEditing ? ' selected' : '') + (isEditing ? ' editing' : '') + (inRange ? ' in-range' : '') + (inAutofillTarget ? ' autofill-target' : '') + (isRowSelected || selectedCols.has(ci) ? ' header-selected' : '') + (peers ? ' peer-focused' : '') + (refInfo ? ' formula-ref-highlight' : '') + (isMcSource ? ' dist-source' : mcStats ? ' dist-dependent' : '') + (spillTargetsRef.current.has(`${effectiveSheetId}:${rowId}:${colId}`) ? ' spill-target' : '') + (isEvaluating ? ' evaluating' : '') + frozenClass}
                                                 style={Object.keys(cellStyle).length > 0 ? cellStyle : undefined}
                                                 title={mcStats ? `μ=${mcStats.mean.toFixed(2)} σ=${mcStats.stdev.toFixed(2)} [P5=${mcStats.p5.toFixed(2)}, P95=${mcStats.p95.toFixed(2)}]` : peers ? `${peerDisplayName(peers.peerId, peers.userGroupId)} is editing` : cellCharts ? 'Shows a chart' : undefined}
                                                 data-cell-col={ci}
@@ -1792,9 +1841,11 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
                                                   // smear a text selection across the page once the pointer
                                                   // leaves the table); focus is set explicitly below.
                                                   e.preventDefault();
-                                                  if (e.shiftKey && selectedCell) {
+                                                  if (isAddKey(e) && !e.shiftKey && selectedCell) {
+                                                    pressWithAddKey(ci, ri);
+                                                  } else if (e.shiftKey && selectedCell) {
                                                     if (!selectionAnchor) setSelectionAnchor([...selectedCell] as [number, number]);
-                                                    setSelectedCell([ci, ri]);
+                                                    setActiveCell([ci, ri]);
                                                     tableRef.current?.focus();
                                                   } else {
                                                     selectCell(ci, ri);
@@ -1805,7 +1856,8 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
                                                     cellDragRef.current = { anchor: [ci, ri], chartIds: e.ctrlKey || e.metaKey ? undefined : cellCharts };
                                                   }
                                                 }}
-                                                onDblClick={() => {
+                                                onDblClick={(e: any) => {
+                                                  if (isAddKey(e)) return; // two Ctrl+clicks, not an edit
                                                   startEditing(ci, ri);
                                                   pendingEditorFocusRef.current = true;
                                                 }}
@@ -2104,7 +2156,7 @@ export function DataGrid({ docId, sheetId, readOnly }: { docId?: string; sheetId
           visibleRowIds={visibleRowIds}
           visibleColIds={visibleColIds}
           selectedCell={selectedCell}
-          selectionRange={selectionRange}
+          selectionRanges={selectionRanges}
           currentCellFormat={currentCellFormat}
           frozenRowCount={frozenRowCount}
           frozenColCount={frozenColCount}

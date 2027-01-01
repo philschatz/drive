@@ -11,6 +11,7 @@ import { SheetListSheet } from './SheetListSheet';
 import { SheetOptionsSheet } from './SheetOptionsSheet';
 import { applyFreezeCount, applyItemSize } from './sheet-actions';
 import { applyFormatToSelection } from './commands';
+import type { CellRange as GridRange } from './clipboard';
 import type { GridCommandContext, GridCommandsApi } from './commands';
 import type { DataGridDocMeta } from './useDataGridDoc';
 import type { DataGridCellFormat, DataGridChart } from '../../../../shared/schemas/datagrid';
@@ -27,7 +28,6 @@ import { ChartListSheet } from './ChartListSheet';
 import { ChartEditor, type ChartDraft } from './ChartEditor';
 import { formatAnchor, formatChartRange, seriesOrder, type ChartDataMap } from './charts';
 
-export type GridSelectionRange = { minCol: number; maxCol: number; minRow: number; maxRow: number } | null;
 export type GridSheetOrder = { id: string; name: string; hidden?: boolean }[];
 export type GridHeaderMenu = { kind: 'row' | 'col'; anchor: HTMLElement; page: HeaderMenuPage } | null;
 
@@ -101,7 +101,7 @@ export function GridSheets(props: {
   visibleRowIds: string[];
   visibleColIds: string[];
   selectedCell: [number, number] | null;
-  selectionRange: GridSelectionRange;
+  selectionRanges: GridRange[];
   currentCellFormat: DataGridCellFormat | undefined;
   frozenRowCount: number;
   frozenColCount: number;
@@ -141,7 +141,7 @@ export function GridSheets(props: {
     docId, dropdown, chart, mutate, commands, commandCtxRef, canEdit, canEditRef,
     currentSheet, currentSheetId, effectiveSheetId, meta,
     sheetOrder, visibleSheetIds, sortedRowIds, sortedColIds,
-    visibleRowIds, visibleColIds, selectedCell, selectionRange, currentCellFormat,
+    visibleRowIds, visibleColIds, selectedCell, selectionRanges, currentCellFormat,
     frozenRowCount, frozenColCount, resizeKind, resizeTargetIds, resizeCurrentSize,
     formulaNames, headerMenu,
     condFormatOpen, sheetListOpen, sheetOptionsOpen, formatSheetOpen,
@@ -164,8 +164,7 @@ export function GridSheets(props: {
         sortedColIds={sortedColIds}
         currentSheetId={currentSheetId ?? ''}
         mutate={mutate}
-        selectedCell={selectedCell}
-        selectionRange={selectionRange}
+        selectionRanges={selectionRanges}
         visibleRowIds={visibleRowIds}
         visibleColIds={visibleColIds}
       />

@@ -6,6 +6,7 @@ import {
   buildClipboardData, writeClipboard, parseHtmlClipboardCells, parseTextClipboard,
   getEffectiveRange, type ClipboardEntry, type CellRange,
 } from './clipboard';
+import { joinedLines } from './selection';
 import type { DataGridDocument, DataGridCellFormat } from '../../../../shared/schemas/datagrid';
 import { applyFreezeCount, deleteLinesChange } from './sheet-actions';
 import { toggleFormat, type ToggleableFormatKey } from './formatting';
@@ -77,6 +78,10 @@ export interface GridCommandState {
   selectedHasDropdown?: boolean;
   /** The selected cell shows a chart (`sheet.charts`). */
   selectedHasChart?: boolean;
+  /** Several separate pieces are selected (Ctrl+click). */
+  hasSeparateRanges?: boolean;
+  /** False when those pieces don't line up into one block to copy. */
+  canCopy?: boolean;
 }
 
 /** Commands that stay enabled on a read-only grid. (`chart` only shows a chart
@@ -101,12 +106,15 @@ export interface GridCommandContext {
   visibleColIds: string[];
   selectedCell: [number, number] | null;
   selectionAnchor: [number, number] | null;
+  /** The other pieces of a Ctrl+click selection, beside the active range that
+   * `selectedCell` and `selectionAnchor` describe. */
+  extraRanges?: CellRange[];
   currentRowIndices: number[];
   currentColIndices: number[];
   selectedRows: Set<number>;
   selectedCols: Set<number>;
   clipboardRef: { current: ClipboardEntry | null };
-  setClipboardSource: (r: CellRange | null) => void;
+  setClipboardSource: (r: CellRange[] | null) => void;
   /** Apply a mutation to the document. */
   mutate: (fn: (doc: DataGridDocument, ...args: any[]) => void, args: unknown[]) => void;
   setSelectionAnchor: (anchor: [number, number] | null) => void;
@@ -404,6 +412,12 @@ const historyPlugin: GridPlugin = {
   slots: {},
 };
 
+/** Every selected range, the active one last. Empty when nothing is selected. */
+function getSelectedRanges(ctx: GridCommandContext): CellRange[] {
+  const active = getEffectiveRange(ctx.selectedCell, ctx.selectionAnchor);
+  return active ? [...(ctx.extraRanges ?? []), active] : [];
+}
+
 const clipboardPlugin: GridPlugin = {
   id: 'clipboard',
   commands: [
@@ -412,17 +426,25 @@ const clipboardPlugin: GridPlugin = {
       defaultLabel: 'Copy',
       icon: 'content_copy',
       shortcuts: [{ key: 'c', mod: true }],
-      isEnabled: s => s.hasSelection,
+      isEnabled: s => s.hasSelection && s.canCopy !== false,
       execute: (_, ctx) => {
-        const range = getEffectiveRange(ctx.selectedCell, ctx.selectionAnchor);
-        if (!range || !ctx.sheet) return;
+        const ranges = getSelectedRanges(ctx);
+        // Separate pieces are copied as one block, without the lines between
+        // them. Checked here too: a shortcut runs a disabled command.
+        const joined = joinedLines(ranges);
+        if (!joined || !ctx.sheet) return;
+        const rowIds = joined.rows.map(r => ctx.visibleRowIds[r]).filter(Boolean);
+        const colIds = joined.cols.map(c => ctx.visibleColIds[c]).filter(Boolean);
+        if (rowIds.length === 0 || colIds.length === 0) return;
         const sh = ctxSheet(ctx);
-        // Range is VISIBLE-space: index cell keys via visibleRow/ColIds; use the full
+        // The selection is VISIBLE-space: pick cell keys via visibleRow/ColIds; use the full
         // sorted lists for R1C1/format resolution so hidden rows/cols aren't copied (H4).
-        const data = buildClipboardData(sh.cells, ctx.computedValues, range, ctx.visibleRowIds, ctx.visibleColIds, ctx.currentSheetId, ctx.formatCache, ctx.sortedRowIds, ctx.sortedColIds);
+        const block = { minRow: 0, maxRow: rowIds.length - 1, minCol: 0, maxCol: colIds.length - 1 };
+        const data = buildClipboardData(sh.cells, ctx.computedValues, block, rowIds, colIds, ctx.currentSheetId, ctx.formatCache, ctx.sortedRowIds, ctx.sortedColIds);
         if (!data) return;
-        ctx.clipboardRef.current = { values: data.values, formats: data.formats, mode: 'copy', range };
-        ctx.setClipboardSource(range);
+        // Only a cut reads `range` back, and a cut is always a single range.
+        ctx.clipboardRef.current = { values: data.values, formats: data.formats, mode: 'copy', range: ranges[ranges.length - 1] };
+        ctx.setClipboardSource(ranges);
         writeClipboard(data.tsv, data.html);
       },
     },
@@ -431,8 +453,9 @@ const clipboardPlugin: GridPlugin = {
       defaultLabel: 'Cut',
       icon: 'content_cut',
       shortcuts: [{ key: 'x', mod: true }],
-      isEnabled: s => s.hasSelection,
+      isEnabled: s => s.hasSelection && !s.hasSeparateRanges,
       execute: (_, ctx) => {
+        if (ctx.extraRanges?.length) return; // a shortcut runs a disabled command
         const range = getEffectiveRange(ctx.selectedCell, ctx.selectionAnchor);
         if (!range || !ctx.sheet) return;
         const sh = ctxSheet(ctx);
@@ -441,7 +464,7 @@ const clipboardPlugin: GridPlugin = {
         const data = buildClipboardData(sh.cells, ctx.computedValues, range, ctx.visibleRowIds, ctx.visibleColIds, ctx.currentSheetId, ctx.formatCache, ctx.sortedRowIds, ctx.sortedColIds);
         if (!data) return;
         ctx.clipboardRef.current = { values: data.values, formats: data.formats, mode: 'cut', range };
-        ctx.setClipboardSource(range);
+        ctx.setClipboardSource([range]);
         writeClipboard(data.tsv, data.html);
       },
     },
@@ -622,38 +645,27 @@ const clipboardPlugin: GridPlugin = {
       execute: (_, ctx) => {
         // Selection is in VISIBLE space — resolve cell keys through visibleRow/ColIds
         // so Delete never clears a hidden row/column's cell (H4).
-        const { sheet: doc, selectedCell, selectionAnchor, visibleRowIds, visibleColIds, currentSheetId, spillTargets } = ctx;
-        if (!selectedCell || !doc) return;
-        const [col, row] = selectedCell;
-        const anchor = selectionAnchor;
-        const range = anchor ? {
-          minCol: Math.min(col, anchor[0]),
-          maxCol: Math.max(col, anchor[0]),
-          minRow: Math.min(row, anchor[1]),
-          maxRow: Math.max(row, anchor[1]),
-        } : null;
-
-        if (range && (range.minCol !== range.maxCol || range.minRow !== range.maxRow)) {
-          ctx.mutate((d, currentSheetId, range, visRowIds, visColIds, spillKeys) => {
-            const cells = d.sheets[currentSheetId].cells;
-            for (let r = range.minRow; r <= range.maxRow; r++) {
-              for (let c = range.minCol; c <= range.maxCol; c++) {
-                if (r < visRowIds.length && c < visColIds.length) {
-                  const key = `${visRowIds[r]}:${visColIds[c]}`;
-                  if (spillKeys.has(`${currentSheetId}:${key}`)) continue;
-                  delete cells[key];
-                }
+        const { sheet: doc, visibleRowIds, visibleColIds, currentSheetId, spillTargets } = ctx;
+        const ranges = getSelectedRanges(ctx);
+        if (ranges.length === 0 || !doc) return;
+        const [first] = ranges;
+        if (ranges.length === 1 && first.minCol === first.maxCol && first.minRow === first.maxRow) {
+          const rowId = visibleRowIds[first.minRow];
+          const colId = visibleColIds[first.minCol];
+          if (!rowId || !colId || spillTargets.has(`${currentSheetId}:${rowId}:${colId}`)) return;
+        }
+        ctx.mutate((d, currentSheetId, ranges, visRowIds, visColIds, spillKeys) => {
+          const cells = d.sheets[currentSheetId].cells;
+          for (const range of ranges) {
+            for (let r = range.minRow; r <= range.maxRow && r < visRowIds.length; r++) {
+              for (let c = range.minCol; c <= range.maxCol && c < visColIds.length; c++) {
+                const key = `${visRowIds[r]}:${visColIds[c]}`;
+                if (spillKeys.has(`${currentSheetId}:${key}`)) continue;
+                if (cells[key]) delete cells[key];
               }
             }
-          }, [currentSheetId, range, visibleRowIds, visibleColIds, spillTargets]);
-        } else {
-          if (col >= visibleColIds.length || row >= visibleRowIds.length) return;
-          const cellKey = `${visibleRowIds[row]}:${visibleColIds[col]}`;
-          if (spillTargets.has(`${currentSheetId}:${cellKey}`)) return;
-          ctx.mutate((d, currentSheetId, cellKey) => {
-            if (d.sheets[currentSheetId].cells[cellKey]) delete d.sheets[currentSheetId].cells[cellKey];
-          }, [currentSheetId, cellKey]);
-        }
+          }
+        }, [currentSheetId, ranges, visibleRowIds, visibleColIds, spillTargets]);
       },
     },
   ],
@@ -1030,65 +1042,55 @@ const columnPlugin = linePlugin(COL_AXIS);
 // Formatting helpers
 // ============================================================
 
-function getSelectionRowColIds(ctx: GridCommandContext): { rowIds: string[]; colIds: string[] } {
+/** The row and column ids of each selected range. */
+function getSelectionBlocks(ctx: GridCommandContext): { rowIds: string[]; colIds: string[] }[] {
   // Selection is in VISIBLE space — resolve through visibleRow/ColIds so formatting
   // targets the selected visible cells, not misaligned full-list entries (H4).
-  const { selectedCell, selectionAnchor, visibleRowIds, visibleColIds, selectedRows, selectedCols } = ctx;
-  if (!selectedCell) return { rowIds: [], colIds: [] };
-
-  const range = getEffectiveRange(selectedCell, selectionAnchor) ?? {
-    minRow: selectedCell[1], maxRow: selectedCell[1],
-    minCol: selectedCell[0], maxCol: selectedCell[0],
-  };
-
-  const minRow = selectedRows.size > 0 ? Math.min(...selectedRows) : range.minRow;
-  const maxRow = selectedRows.size > 0 ? Math.max(...selectedRows) : range.maxRow;
-  const minCol = selectedCols.size > 0 ? Math.min(...selectedCols) : range.minCol;
-  const maxCol = selectedCols.size > 0 ? Math.max(...selectedCols) : range.maxCol;
-
-  const rowIds: string[] = [];
-  for (let r = minRow; r <= maxRow; r++) {
-    if (r < visibleRowIds.length) rowIds.push(visibleRowIds[r]);
-  }
-  const colIds: string[] = [];
-  for (let c = minCol; c <= maxCol; c++) {
-    if (c < visibleColIds.length) colIds.push(visibleColIds[c]);
-  }
-  return { rowIds, colIds };
+  const { visibleRowIds, visibleColIds, selectedRows, selectedCols } = ctx;
+  return getSelectedRanges(ctx).map(range => {
+    const minRow = selectedRows.size > 0 ? Math.min(...selectedRows) : range.minRow;
+    const maxRow = selectedRows.size > 0 ? Math.max(...selectedRows) : range.maxRow;
+    const minCol = selectedCols.size > 0 ? Math.min(...selectedCols) : range.minCol;
+    const maxCol = selectedCols.size > 0 ? Math.max(...selectedCols) : range.maxCol;
+    return {
+      rowIds: visibleRowIds.slice(minRow, maxRow + 1),
+      colIds: visibleColIds.slice(minCol, maxCol + 1),
+    };
+  }).filter(b => b.rowIds.length > 0 && b.colIds.length > 0);
 }
 
-/** Apply a format patch to the selection, reusing an existing FormatRange if one matches. */
+/**
+ * Apply a format patch to the selection, in one change. Each selected range
+ * reuses the FormatRange with its exact bounds, or gets a new one.
+ */
 export function applyFormatToSelection(ctx: GridCommandContext, patch: Partial<DataGridCellFormat>): void {
-  const { rowIds, colIds } = getSelectionRowColIds(ctx);
-  if (rowIds.length === 0 || colIds.length === 0) return;
+  const blocks = getSelectionBlocks(ctx);
+  if (blocks.length === 0) return;
 
-  const rangeRowStart = rowIds[0];
-  const rangeRowEnd = rowIds[rowIds.length - 1];
-  const rangeColStart = colIds[0];
-  const rangeColEnd = colIds[colIds.length - 1];
+  const formats = Object.entries((ctx.sheet?.formats ?? {}) as Record<string, any>);
+  let nextIndex = formats.reduce((max, [, f]) => Math.max(max, f.index), 0) + 1;
 
-  const sheet = ctx.sheet;
-  const formats = sheet?.formats;
-
-  // Look for an existing FormatRange with the exact same bounds
-  let existingId: string | null = null;
-  if (formats) {
-    for (const [id, f] of Object.entries(formats)) {
-      const r = f as any;
-      if (r.rangeRowStart === rangeRowStart && r.rangeRowEnd === rangeRowEnd &&
-        r.rangeColStart === rangeColStart && r.rangeColEnd === rangeColEnd) {
-        existingId = id;
-        break;
-      }
-    }
+  const existingIds: string[] = [];
+  const newEntries: Record<string, any> = {};
+  for (const { rowIds, colIds } of blocks) {
+    const bounds = {
+      rangeRowStart: rowIds[0],
+      rangeRowEnd: rowIds[rowIds.length - 1],
+      rangeColStart: colIds[0],
+      rangeColEnd: colIds[colIds.length - 1],
+    };
+    const existing = formats.find(([, f]) =>
+      f.rangeRowStart === bounds.rangeRowStart && f.rangeRowEnd === bounds.rangeRowEnd &&
+      f.rangeColStart === bounds.rangeColStart && f.rangeColEnd === bounds.rangeColEnd);
+    if (existing) existingIds.push(existing[0]);
+    else newEntries[shortId()] = { index: nextIndex++, ...bounds, format: { ...patch } };
   }
 
-  if (existingId) {
-    // Merge patch into the existing range's format
-    ctx.mutate((d: any, currentSheetId: string, existingId: string, patch: any) => {
-      const ms = d.sheets[currentSheetId];
-      const range = ms.formats?.[existingId];
-      if (!range) return;
+  ctx.mutate((d: any, currentSheetId: string, existingIds: string[], newEntries: Record<string, any>, patch: any) => {
+    const ms = d.sheets[currentSheetId];
+    for (const id of existingIds) {
+      const range = ms.formats?.[id];
+      if (!range) continue;
       if (!range.format) range.format = {};
       for (const [k, v] of Object.entries(patch)) {
         if (v === undefined) {
@@ -1098,76 +1100,44 @@ export function applyFormatToSelection(ctx: GridCommandContext, patch: Partial<D
         }
       }
       // Clean up: if format is now empty, remove the range entirely
-      if (Object.keys(range.format).length === 0) {
-        delete ms.formats[existingId];
-      }
-    }, [ctx.currentSheetId, existingId, patch]);
-  } else {
-    // Create a new FormatRange
-    let maxIndex = 0;
-    if (formats) {
-      for (const f of Object.values(formats)) {
-        if ((f as any).index > maxIndex) maxIndex = (f as any).index;
-      }
+      if (Object.keys(range.format).length === 0) delete ms.formats[id];
     }
-    const newId = shortId();
-    ctx.mutate((d: any, currentSheetId: string, newId: string, entry: any) => {
-      const ms = d.sheets[currentSheetId];
+    for (const [id, entry] of Object.entries(newEntries)) {
       if (!ms.formats) ms.formats = {};
-      ms.formats[newId] = entry;
-    }, [ctx.currentSheetId, newId, {
-      index: maxIndex + 1,
-      rangeRowStart,
-      rangeRowEnd,
-      rangeColStart,
-      rangeColEnd,
-      format: { ...patch },
-    }]);
-  }
+      ms.formats[id] = entry;
+    }
+  }, [ctx.currentSheetId, existingIds, newEntries, patch]);
 }
 
-/** Remove all formatting from the selection by adding a FormatRange that resets all properties. */
+/** Remove all formatting from the selection: deletes the format ranges that fall entirely within a selected range. */
 function clearFormatFromSelection(ctx: GridCommandContext): void {
-  // Delete all format ranges that fall entirely within the selection
-  const { rowIds, colIds } = getSelectionRowColIds(ctx);
-  if (rowIds.length === 0 || colIds.length === 0) return;
-
-  const sheet = ctx.sheet;
-  const formats = sheet?.formats;
+  const formats = ctx.sheet?.formats;
   if (!formats) return;
-
-  const rowIdSet = new Set(rowIds);
-  const colIdSet = new Set(colIds);
   const allRowIds = ctx.sortedRowIds;
   const allColIds = ctx.sortedColIds;
 
-  // Find format ranges entirely within selection to delete
-  const toDelete: string[] = [];
-  for (const [id, range] of Object.entries(formats)) {
-    const r = range as any;
-    const rStart = allRowIds.indexOf(r.rangeRowStart);
-    const rEnd = allRowIds.indexOf(r.rangeRowEnd);
-    const cStart = allColIds.indexOf(r.rangeColStart);
-    const cEnd = allColIds.indexOf(r.rangeColEnd);
-    if (rStart === -1 || rEnd === -1 || cStart === -1 || cEnd === -1) continue;
-
-    // Check if this range is entirely within the selection
-    let allInside = true;
-    for (let ri = rStart; ri <= rEnd && allInside; ri++) {
-      if (!rowIdSet.has(allRowIds[ri])) allInside = false;
+  const toDelete = new Set<string>();
+  for (const { rowIds, colIds } of getSelectionBlocks(ctx)) {
+    const rowIdSet = new Set(rowIds);
+    const colIdSet = new Set(colIds);
+    for (const [id, range] of Object.entries(formats)) {
+      const r = range as any;
+      const rStart = allRowIds.indexOf(r.rangeRowStart);
+      const rEnd = allRowIds.indexOf(r.rangeRowEnd);
+      const cStart = allColIds.indexOf(r.rangeColStart);
+      const cEnd = allColIds.indexOf(r.rangeColEnd);
+      if (rStart === -1 || rEnd === -1 || cStart === -1 || cEnd === -1) continue;
+      if (allRowIds.slice(rStart, rEnd + 1).every(rowId => rowIdSet.has(rowId))
+        && allColIds.slice(cStart, cEnd + 1).every(colId => colIdSet.has(colId))) toDelete.add(id);
     }
-    for (let ci = cStart; ci <= cEnd && allInside; ci++) {
-      if (!colIdSet.has(allColIds[ci])) allInside = false;
-    }
-    if (allInside) toDelete.push(id);
   }
 
-  if (toDelete.length > 0) {
+  if (toDelete.size > 0) {
     ctx.mutate((d: any, currentSheetId: string, toDelete: string[]) => {
       const ms = d.sheets[currentSheetId];
       if (!ms.formats) return;
       for (const id of toDelete) delete ms.formats[id];
-    }, [ctx.currentSheetId, toDelete]);
+    }, [ctx.currentSheetId, [...toDelete]]);
   }
 }
 
@@ -1280,7 +1250,8 @@ const chartPlugin: GridPlugin = {
       // anywhere else it starts a new one, which only an editor may.
       defaultLabel: s => (s.selectedHasChart ? 'Show chart' : 'Chart…'),
       icon: 'bar_chart',
-      isEnabled: s => s.hasSelection && (s.canEdit || !!s.selectedHasChart),
+      // A chart has one data range, so separate pieces can't start one.
+      isEnabled: s => s.hasSelection && !s.hasSeparateRanges && (s.canEdit || !!s.selectedHasChart),
       execute: (_, ctx) => ctx.openChart?.(),
     },
   ],

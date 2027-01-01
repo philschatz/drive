@@ -316,7 +316,8 @@ type BuildCellStyleOpts = {
   peers: { color: string } | undefined;
   diff?: CellDiffInfo;
   refInfo: CellRefInfo | undefined;
-  clipboardSource: { minCol: number; maxCol: number; minRow: number; maxRow: number } | null;
+  /** The copied ranges, each drawn with a dashed border. */
+  clipboardSource: { minCol: number; maxCol: number; minRow: number; maxRow: number }[] | null;
   ci: number; ri: number;
   isFrozenCol: boolean; isFrozenRow: boolean;
   frozenColOffsets: number[]; frozenRowTop: number | undefined;
@@ -330,7 +331,7 @@ type BuildCellStyleOpts = {
  * right-align check (post-numFmt strings like "$1,234.00" no longer parse as Number).
  */
 export function buildCellStyle(opts: BuildCellStyleOpts): { style: Record<string, string>; display: string } {
-  const { format, peers, refInfo, clipboardSource } = opts;
+  const { format, peers, refInfo } = opts;
   let { display } = opts;
 
   const style: Record<string, string> = {};
@@ -379,9 +380,9 @@ export function buildCellStyle(opts: BuildCellStyleOpts): { style: Record<string
     style.borderLeft = refInfo.left ? dash : none;
     if (refInfo.active) style.background = `${c}18`;
   }
-  if (clipboardSource
-    && opts.ci >= clipboardSource.minCol && opts.ci <= clipboardSource.maxCol
-    && opts.ri >= clipboardSource.minRow && opts.ri <= clipboardSource.maxRow) {
+  const clipboardSource = opts.clipboardSource?.find(r =>
+    opts.ci >= r.minCol && opts.ci <= r.maxCol && opts.ri >= r.minRow && opts.ri <= r.maxRow);
+  if (clipboardSource) {
     const dash = '2px dashed var(--md-sys-color-primary)';
     const none = '1px solid var(--md-sys-color-outline-variant)';
     style.borderTop = opts.ri === clipboardSource.minRow ? dash : none;

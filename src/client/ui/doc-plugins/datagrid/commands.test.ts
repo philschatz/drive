@@ -5,10 +5,11 @@ import {
 import * as clipboard from './clipboard';
 
 // This file runs in node, where there is no DOMParser: the one test that pastes
-// HTML supplies what the parser would have returned. Everything else is real.
+// HTML supplies what the parser would have returned. Nor is there an OS clipboard
+// to write to. Everything else is real.
 jest.mock('./clipboard', () => {
   const actual = jest.requireActual('./clipboard');
-  return { ...actual, parseHtmlClipboardCells: jest.fn(actual.parseHtmlClipboardCells) };
+  return { ...actual, parseHtmlClipboardCells: jest.fn(actual.parseHtmlClipboardCells), writeClipboard: jest.fn() };
 });
 
 // ============================================================
@@ -34,6 +35,7 @@ function makeHarness(opts: {
   cells?: Record<string, string>;
   selectedCell?: [number, number] | null;
   selectionAnchor?: [number, number] | null;
+  extraRanges?: clipboard.CellRange[];
   currentRowIndices?: number[];
   currentColIndices?: number[];
   selectedRows?: number[];
@@ -71,6 +73,7 @@ function makeHarness(opts: {
     visibleColIds,
     selectedCell: opts.selectedCell ?? null,
     selectionAnchor: opts.selectionAnchor ?? null,
+    extraRanges: opts.extraRanges,
     currentRowIndices: opts.currentRowIndices ?? [],
     currentColIndices: opts.currentColIndices ?? [],
     selectedRows: new Set(opts.selectedRows ?? []),
@@ -720,5 +723,89 @@ describe('chart command', () => {
     expect(useGridCommands(shown.state, shown.ctx).resolveById('chart').isEnabled).toBe(true);
     const none = harness(false, false);
     expect(useGridCommands(none.state, none.ctx).resolveById('chart').isEnabled).toBe(false);
+  });
+});
+
+// ── Separate pieces (Ctrl+click) ──────────────────────────────────────────────
+
+describe('a selection of separate pieces', () => {
+  const at = (col: number, row: number) => ({ minCol: col, maxCol: col, minRow: row, maxRow: row });
+
+  /** 4 rows (r1 hidden) × 3 columns, each cell holding its own key. The visible rows are r0, r2, r3. */
+  const harness = (extraRanges: clipboard.CellRange[], selectedCell: [number, number]) => {
+    const rows = [0, 1, 2, 3].map(i => ({ id: `r${i}`, index: i + 1, hidden: i === 1 }));
+    const cols = [0, 1, 2].map(i => ({ id: `c${i}`, index: i + 1 }));
+    const cells = Object.fromEntries(rows.flatMap(r => cols.map(c => [`${r.id}:${c.id}`, `${r.id}${c.id}`])));
+    const h = makeHarness({ rows, cols, cells, extraRanges, selectedCell });
+    const mutate = jest.spyOn(h.ctx, 'mutate');
+    return { ...h, mutate };
+  };
+
+  it('Delete clears every piece in one change, and nothing between them', () => {
+    const { sheet, state, ctx, mutate } = harness([at(0, 0)], [2, 2]);
+    runCommand('delete-contents', state, ctx);
+    expect(mutate).toHaveBeenCalledTimes(1);
+    expect(sheet.cells['r0:c0']).toBeUndefined();
+    expect(sheet.cells['r3:c2']).toBeUndefined();
+    expect(Object.keys(sheet.cells)).toHaveLength(10);
+  });
+
+  it('formatting gives each piece its own range in one change, and clearing removes them in one', () => {
+    const { sheet, state, ctx, mutate } = harness([at(0, 0)], [2, 2]);
+    runCommand('toggle-bold', state, ctx);
+    expect(mutate).toHaveBeenCalledTimes(1);
+    expect(Object.values(sheet.formats)).toEqual([
+      { index: 1, rangeRowStart: 'r0', rangeRowEnd: 'r0', rangeColStart: 'c0', rangeColEnd: 'c0', format: { bold: true } },
+      { index: 2, rangeRowStart: 'r3', rangeRowEnd: 'r3', rangeColStart: 'c2', rangeColEnd: 'c2', format: { bold: true } },
+    ]);
+
+    // Again, over the same pieces: the ranges are reused.
+    runCommand('align-left', state, ctx);
+    expect(Object.values(sheet.formats).map((f: any) => f.format)).toEqual([
+      { bold: true, hAlign: 'left' }, { bold: true, hAlign: 'left' },
+    ]);
+
+    mutate.mockClear();
+    runCommand('clear-formatting', state, ctx);
+    expect(mutate).toHaveBeenCalledTimes(1);
+    expect(sheet.formats).toEqual({});
+  });
+
+  describe('copy and cut', () => {
+    const write = clipboard.writeClipboard as jest.Mock;
+    beforeEach(() => write.mockClear());
+
+    it('copies pieces that line up as one block, without the lines between', () => {
+      // Columns A and C of the first two visible rows; r1 between them is hidden.
+      const { state, ctx } = harness([{ minCol: 2, maxCol: 2, minRow: 0, maxRow: 1 }, at(0, 0)], [0, 1]);
+      runCommand('copy', state, ctx);
+      expect(write.mock.calls[0][0]).toBe('r0c0\tr0c2\nr2c0\tr2c2');
+      expect(ctx.clipboardRef.current?.values).toEqual([['r0c0', 'r0c2'], ['r2c0', 'r2c2']]);
+    });
+
+    it('copies nothing when they do not, even from the shortcut', () => {
+      const { state, ctx } = harness([at(0, 0)], [1, 1]);
+      runCommand('copy', state, ctx);
+      expect(write).not.toHaveBeenCalled();
+      expect(ctx.clipboardRef.current).toBeNull();
+    });
+
+    it('never cuts separate pieces, even ones that line up', () => {
+      const { state, ctx } = harness([at(0, 0)], [2, 0]);
+      runCommand('cut', state, ctx);
+      expect(write).not.toHaveBeenCalled();
+      expect(ctx.clipboardRef.current).toBeNull();
+    });
+  });
+
+  it('offers no cut or new chart, and a copy only when it can be made', () => {
+    const { state, ctx } = harness([at(0, 0)], [1, 1]);
+    const enabled = (over: Partial<GridCommandState>) => {
+      const api = useGridCommands({ ...state, canEdit: true, ...over }, ctx);
+      return ['copy', 'cut', 'chart'].map(id => api.resolveById(id).isEnabled);
+    };
+    expect(enabled({})).toEqual([true, true, true]);
+    expect(enabled({ hasSeparateRanges: true, canCopy: true })).toEqual([true, false, false]);
+    expect(enabled({ hasSeparateRanges: true, canCopy: false })).toEqual([false, false, false]);
   });
 });

@@ -4,6 +4,7 @@ import { Label } from '@/components/ui/label';
 import { MdTextField } from '@/components/ui/md-text-field';
 import { MdSelect } from '@/components/ui/md-select';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
+import type { CellRange } from './clipboard';
 import { shortId } from './helpers';
 import { formatA1Ranges, parseA1Ranges as parseA1RangesShared } from './data-validation';
 import type { ConditionalFormatRule, ConditionalFormatRange, DataGridCellFormat } from '../../../../shared/schemas/datagrid';
@@ -41,15 +42,14 @@ interface ConditionalFormatSheetProps {
   sortedColIds: string[];
   currentSheetId: string;
   mutate: (fn: (doc: any, ...args: any[]) => void, args: unknown[]) => void;
-  selectedCell: [number, number] | null;
-  selectionRange: { minCol: number; maxCol: number; minRow: number; maxRow: number } | null;
+  selectionRanges: CellRange[];
   visibleRowIds: string[];
   visibleColIds: string[];
 }
 
 export function ConditionalFormatSheet({
   open, onOpenChange, rules, sortedRowIds, sortedColIds, currentSheetId, mutate,
-  selectedCell, selectionRange, visibleRowIds, visibleColIds,
+  selectionRanges, visibleRowIds, visibleColIds,
 }: ConditionalFormatSheetProps) {
   const [editing, setEditing] = useState<string | 'new' | null>(null);
   const [rangeText, setRangeText] = useState('');
@@ -69,10 +69,9 @@ export function ConditionalFormatSheet({
 
   // Determine which rules apply to the current selection
   const ruleAppliesToSelection = useCallback((rule: ConditionalFormatRule): boolean => {
-    if (!selectedCell) return false;
     // Build set of selected cell positions (row/col indices in sorted arrays)
     const cells: [number, number][] = [];
-    if (selectionRange) {
+    for (const selectionRange of selectionRanges) {
       for (let r = selectionRange.minRow; r <= selectionRange.maxRow; r++) {
         for (let c = selectionRange.minCol; c <= selectionRange.maxCol; c++) {
           if (r < visibleRowIds.length && c < visibleColIds.length) {
@@ -81,13 +80,6 @@ export function ConditionalFormatSheet({
             if (ri !== -1 && ci !== -1) cells.push([ri, ci]);
           }
         }
-      }
-    } else {
-      const [col, row] = selectedCell;
-      if (row < visibleRowIds.length && col < visibleColIds.length) {
-        const ri = sortedRowIds.indexOf(visibleRowIds[row]);
-        const ci = sortedColIds.indexOf(visibleColIds[col]);
-        if (ri !== -1 && ci !== -1) cells.push([ri, ci]);
       }
     }
     // Check if any selected cell falls in any of the rule's ranges
@@ -102,7 +94,7 @@ export function ConditionalFormatSheet({
       }
     }
     return false;
-  }, [selectedCell, selectionRange, visibleRowIds, visibleColIds, sortedRowIds, sortedColIds]);
+  }, [selectionRanges, visibleRowIds, visibleColIds, sortedRowIds, sortedColIds]);
 
   const rangeToA1 = (rule: ConditionalFormatRule): string =>
     formatA1Ranges(rule.ranges, sortedRowIds, sortedColIds);

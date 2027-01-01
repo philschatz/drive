@@ -176,4 +176,47 @@ test.describe('DataGrid (desktop)', () => {
     await cell(0, 0).click();
     await expect(editor.locator('.cm-line')).toHaveText(['=LET(n, 12,', 'SEQUENCE(n, 4))']);
   });
+
+  test('Ctrl+click selects separate cells', async () => {
+    const page = app.page;
+    const done = page.getByTestId('focus-top-bar').getByRole('button', { name: 'Done' });
+    if (await done.isVisible()) await done.click();
+    await page.getByRole('button', { name: 'Add sheet' }).click();
+    await expect(cell(0, 0)).toHaveText('');
+    for (const [row, text] of ['10', '20', '30'].entries()) await setCell(0, row, text);
+
+    const add = { modifiers: ['ControlOrMeta' as const] };
+    const inRange = page.locator('.datagrid-cell.in-range');
+    const sum = page.getByTestId('aggregates-strip');
+
+    await cell(0, 0).click();
+    await cell(0, 2).click(add);
+    await expect(inRange).toHaveCount(2);
+    await expect(sum).toContainText('40');
+    await expect(page.locator('.autofill-handle')).toHaveCount(0);
+
+    // A second Ctrl+click takes the cell out again, and is not a double-click.
+    await cell(0, 2).click(add);
+    await expect(inRange).toHaveCount(0);
+    await expect(cell(0, 0)).toHaveClass(/ selected/);
+    await cell(0, 2).click(add);
+    await expect(sum).toContainText('40');
+
+    await page.keyboard.press('Delete');
+    await expect(cell(0, 0)).toHaveText('');
+    await expect(cell(0, 2)).toHaveText('');
+    await expect(cell(0, 1)).toHaveText('20');
+
+    // Ctrl+drag adds a range; a plain click goes back to one cell.
+    await cell(0, 0).click();
+    await page.keyboard.down('ControlOrMeta');
+    await cell(1, 3).hover();
+    await page.mouse.down();
+    await cell(2, 4).hover();
+    await page.mouse.up();
+    await page.keyboard.up('ControlOrMeta');
+    await expect(inRange).toHaveCount(5);
+    await cell(1, 1).click();
+    await expect(inRange).toHaveCount(0);
+  });
 });
